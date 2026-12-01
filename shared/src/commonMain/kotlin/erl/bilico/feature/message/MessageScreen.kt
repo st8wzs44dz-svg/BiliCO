@@ -1,5 +1,7 @@
 package erl.bilico.feature.message
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +33,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -64,6 +67,7 @@ import io.github.suqi8.coui.kmp.basic.ChipTabGroup
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.LocalPlatformAppBarMaterialEnabled
+import io.github.suqi8.coui.kmp.basic.LocalTransitionFastGlass
 import io.github.suqi8.coui.kmp.basic.SearchResultContainer
 import io.github.suqi8.coui.kmp.basic.SearchResultContainerDefaults
 import io.github.suqi8.coui.kmp.basic.SearchResultsRiseTrigger
@@ -89,7 +93,7 @@ fun MessageScreen(
 ) {
     val account by container.session.account.collectAsStateWithLifecycle()
     val viewModel: MessageViewModel = viewModel {
-        MessageViewModel(container.messages, container.im, container.session)
+        MessageViewModel(container.messages, container.im, container.session, container.appContext)
     }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val initialPageIndex = remember {
@@ -105,6 +109,14 @@ fun MessageScreen(
     val scope = rememberCoroutineScope()
     val pageColor = pageContainerColor()
     val layerBackdrop = rememberLayerBackdrop()
+    val isTop = LocalRouteIsTop.current
+    var wasOnTop by remember { mutableStateOf(false) }
+    LaunchedEffect(isTop) {
+        if (isTop && !wasOnTop) {
+            viewModel.refreshOnReturn(MESSAGE_TABS[pagerState.settledPage].kind)
+        }
+        wasOnTop = isTop
+    }
 
     var menuExpanded by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -138,6 +150,13 @@ fun MessageScreen(
         if (account != null) viewModel.ensureLoaded(MESSAGE_TABS[pagerState.settledPage].kind)
     }
 
+    val settledKind = MESSAGE_TABS[pagerState.settledPage].kind
+    val refreshing = if (settledKind == MessageKind.SESSION) {
+        state.isSessionsRefreshing || state.isSessionsLoading
+    } else {
+        state.of(settledKind).let { it.isRefreshing || it.isLoading }
+    }
+
     val density = LocalDensity.current
     // 顶栏加分类栏的总高度；列表从它下面起排，静止时第一条不会被分类栏压住。
     var headerHeight by remember { mutableStateOf(HEADER_HEIGHT_FALLBACK) }
@@ -153,7 +172,7 @@ fun MessageScreen(
                 .fillMaxSize()
                 .layerBackdropIf(BlurEffectsEnabled, layerBackdrop)
                 .background(pageColor),
-            beyondViewportPageCount = 1,
+            beyondViewportPageCount = if (LocalTransitionFastGlass.current) 0 else 1,
         ) { index ->
             ScrollToTopPage(active = index == pagerState.settledPage) {
                 val kind = MESSAGE_TABS[index].kind
@@ -221,6 +240,12 @@ fun MessageScreen(
                     gradientGlassExtraHeight = 16.dp,
                     scrollBehavior = scrollBehavior,
                     navigationIcon = { BackIconButton(onClick = nav::pop) },
+                    actions = {
+                        SpinningRefreshButton(
+                            spinning = refreshing && isTop,
+                            onClick = { viewModel.manualRefresh(settledKind) },
+                        )
+                    },
                     bottomContent = {
                         Box(
                             modifier = Modifier
@@ -279,6 +304,13 @@ fun MessageScreen(
     }
 }
 
+/** 静默刷新后，旧条目被新条目推开时的位移动画。 */
+internal val FreshPlacementSpec = spring(
+    dampingRatio = Spring.DampingRatioNoBouncy,
+    stiffness = Spring.StiffnessMediumLow,
+    visibilityThreshold = IntOffset(1, 1),
+)
+
 /** 首次测量前的内容起点估算：状态栏 + 标题行 + 分类栏。 */
 private val HEADER_HEIGHT_FALLBACK = 116.dp
 
@@ -295,6 +327,7 @@ private fun MessageList(
 ) {
     BindScrollToTop(listState)
     val itemCount by rememberUpdatedState(state.items.size)
+    KeepTopOnInsert(listState, state.items.firstOrNull()?.key)
     val transitionSpec = SearchResultContainerDefaults.transitionSpec(
         riseTrigger = SearchResultsRiseTrigger.OnlyAfterLoading,
     )
@@ -362,6 +395,9 @@ private fun MessageList(
                 val canOpen = entry.target != null || entry.senderMid > 0L
                 MessageRow(
                     entry = entry,
+                    modifier = Modifier
+                        .animateItem(fadeInSpec = null, fadeOutSpec = null, placementSpec = FreshPlacementSpec)
+                        .freshDropIn(entry.key, state.freshKeys.indexOf(entry.key), viewModel.playedFreshKeys),
                     highlighted = entry.key in state.highlightedKeys,
                     onClick = if (canOpen) {
                         {

@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -64,6 +65,7 @@ import erl.bilico.data.model.DEFAULT_EMOTE_MANAGE_URL
 import erl.bilico.data.model.DynamicImage
 import erl.bilico.di.AppContainer
 import erl.bilico.feature.dynamic.DynamicImageViewer
+import erl.bilico.feature.video.LocalDetailBottomShiftPx
 import erl.bilico.ui.BlurEffectsEnabled
 import erl.bilico.ui.ExpandEasing
 import erl.bilico.ui.LocalImageOriginRowKey
@@ -72,11 +74,13 @@ import erl.bilico.ui.LocalNavState
 import erl.bilico.ui.LocalTopBarBounds
 import erl.bilico.ui.Route
 import erl.bilico.ui.TopBarBounds
+import erl.bilico.ui.platformReduceExitRouteBlur
 import erl.bilico.ui.rememberImageOriginScope
 import erl.bilico.ui.reportBottomBarTop
 import erl.bilico.ui.reportTopBarBottom
 import erl.bilico.ui.components.LocalCommentSeek
 import erl.bilico.ui.components.LocalOpenBvid
+import erl.bilico.ui.components.compactNavBarBottomPadding
 import erl.bilico.ui.components.navBottomPadding
 import erl.bilico.ui.layerBackdropIf
 import erl.bilico.ui.pageContainerColor
@@ -84,6 +88,7 @@ import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CircularProgressIndicator
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
+import io.github.suqi8.coui.kmp.basic.LocalTransitionFastGlass
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
@@ -113,6 +118,24 @@ internal fun ReplyDetailOverlay(
 ) {
     var displayedThread by remember { mutableStateOf<Pair<Comment, Long>?>(null) }
     val activeRoot = controller.root
+    var overlaySettled by remember { mutableStateOf(false) }
+    var backDragging by remember { mutableStateOf(false) }
+    LaunchedEffect(activeRoot != null) {
+        if (activeRoot != null) {
+            overlaySettled = false
+            delay(290L)
+            overlaySettled = true
+        } else {
+            overlaySettled = false
+            backDragging = false
+        }
+    }
+    LaunchedEffect(activeRoot != null, overlaySettled, backDragging) {
+        controller.coverOpaque = activeRoot != null && overlaySettled && !backDragging
+    }
+    DisposableEffect(controller) {
+        onDispose { controller.coverOpaque = false }
+    }
     BindScrollToTop(listState, enabled = activeRoot != null)
     if (activeRoot != null) {
         val pool = latestItems.ifEmpty { controller.itemsSnapshot }
@@ -134,28 +157,33 @@ internal fun ReplyDetailOverlay(
     ) {
         val thread = displayedThread ?: return@AnimatedVisibility
         val root = thread.first
-        ReplyDetailPage(
-            container = container,
-            oid = oid,
-            comment = root,
-            type = type,
-            upMid = upMid,
-            initialTargetReplyId = thread.second,
-            listState = listState,
-            topInset = topInset,
-            bottomInset = bottomInset,
-            backEnabled = backEnabled && activeRoot != null,
-            threadedReplies = threadedReplies,
-            containerColor = containerColor,
-            onSubReplyAdded = { created -> controller.onSubReplyAdded?.invoke(root.id, created) },
-            onSubReplyDeleted = { replyId -> controller.onSubReplyDeleted?.invoke(root.id, replyId) },
-            onRootDeleted = {
-                controller.onRootDeleted?.invoke(root.id)
-                controller.close()
-            },
-            onOpenUser = onOpenUser,
-            onClose = controller::close,
-        )
+        CompositionLocalProvider(
+            LocalTransitionFastGlass provides (platformReduceExitRouteBlur && (activeRoot == null || !overlaySettled)),
+        ) {
+            ReplyDetailPage(
+                container = container,
+                oid = oid,
+                comment = root,
+                type = type,
+                upMid = upMid,
+                initialTargetReplyId = thread.second,
+                listState = listState,
+                topInset = topInset,
+                bottomInset = bottomInset,
+                backEnabled = backEnabled && activeRoot != null,
+                threadedReplies = threadedReplies,
+                containerColor = containerColor,
+                onBackDraggingChange = { backDragging = it },
+                onSubReplyAdded = { created -> controller.onSubReplyAdded?.invoke(root.id, created) },
+                onSubReplyDeleted = { replyId -> controller.onSubReplyDeleted?.invoke(root.id, replyId) },
+                onRootDeleted = {
+                    controller.onRootDeleted?.invoke(root.id)
+                    controller.close()
+                },
+                onOpenUser = onOpenUser,
+                onClose = controller::close,
+            )
+        }
     }
 }
 
@@ -174,6 +202,7 @@ internal fun ReplyDetailPage(
     backEnabled: Boolean = true,
     threadedReplies: Boolean = false,
     containerColor: Color? = null,
+    onBackDraggingChange: (Boolean) -> Unit = {},
     onSubReplyAdded: (Comment) -> Unit = {},
     onSubReplyDeleted: (Long) -> Unit = {},
     onRootDeleted: () -> Unit = {},
@@ -198,15 +227,11 @@ internal fun ReplyDetailPage(
     val visibleReplies = remember(detailState.items, blocks) {
         detailState.items.mapNotNull { blocks.filterCommentTree(it) }
     }
-    val replySortTransition = rememberSortCrossfadeTransition(
+    val replySortTransition = rememberSortFadeTransition(
         renderedSort = detailState.renderedSort,
         items = visibleReplies,
         resetKey = comment.id,
-        scrollIndexProvider = { listState.firstVisibleItemIndex },
-        scrollOffsetProvider = { listState.firstVisibleItemScrollOffset },
     )
-    var rootHeightPx by remember(comment.id) { mutableIntStateOf(0) }
-    var subHeaderHeightPx by remember(comment.id) { mutableIntStateOf(0) }
     LaunchedEffect(comment) {
         if (comment.id == detailState.rootComment.id) {
             detailState.rootComment = comment
@@ -294,6 +319,9 @@ internal fun ReplyDetailPage(
         enabled = backEnabled && !emotePanelOpen && imageViewer == null,
         onClose = onClose,
     )
+    LaunchedEffect(backFollow) {
+        snapshotFlow { backFollow.value < 0.999f }.distinctUntilChanged().collect(onBackDraggingChange)
+    }
 
     LaunchedEffect(comment.id) {
         listState.scrollToItem(0)
@@ -363,7 +391,8 @@ internal fun ReplyDetailPage(
 
     val imeBottom = with(density) { WindowInsets.ime.getBottom(density).toDp() }
     val keyboardGapProgress = (imeBottom / 80.dp).coerceIn(0f, 1f)
-    val navBottom = bottomInset * (1f - keyboardGapProgress)
+    val restingBottomInset = minOf(bottomInset, compactNavBarBottomPadding())
+    val navBottom = restingBottomInset * (1f - keyboardGapProgress)
     val composerBottomPadding = 10.dp + navBottom
     val listBottomPadding = with(density) {
         val measured = bottomStackPx.toDp()
@@ -391,6 +420,7 @@ internal fun ReplyDetailPage(
 
     val pageBackdrop = rememberLayerBackdrop()
     val overlayBackdrop = if (BlurEffectsEnabled) pageBackdrop else null
+    val detailBottomShiftPx = LocalDetailBottomShiftPx.current
     val scrollRampPx = remember(density) { with(density) { 12.dp.toPx().coerceAtLeast(1f) } }
     val replyBarBounds = remember { TopBarBounds() }
     val imageOriginScope = rememberImageOriginScope(listState, replyBarBounds)
@@ -438,15 +468,11 @@ internal fun ReplyDetailPage(
                         CompositionLocalProvider(LocalImageOriginRowKey provides "root_comment") {
                             ReplyRowSurface(
                                 flat = threadedReplies,
-                                modifier = Modifier
-                                    .onSizeChanged { rootHeightPx = it.height }
-                                    .then(
-                                        if (threadedReplies && displayedReplyRows.isNotEmpty()) {
-                                            Modifier.replyRootLine(threadLineColor, avatarSize)
-                                        } else {
-                                            Modifier
-                                        },
-                                    ),
+                                modifier = if (threadedReplies && displayedReplyRows.isNotEmpty()) {
+                                    Modifier.replyRootLine(threadLineColor, avatarSize)
+                                } else {
+                                    Modifier
+                                },
                             ) {
                                 BiliCommentItem(
                                     comment = detailState.rootComment,
@@ -469,7 +495,7 @@ internal fun ReplyDetailPage(
 
                     item(key = "sub_header") {
                         Row(
-                            modifier = Modifier.fillMaxWidth().onSizeChanged { subHeaderHeightPx = it.height }.padding(top = 14.dp, bottom = 2.dp, start = 2.dp, end = 2.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp, start = 2.dp, end = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -488,18 +514,18 @@ internal fun ReplyDetailPage(
                     } else {
                         itemsIndexed(displayedReplyRows, key = { _, row -> row.comment.id }) { index, row ->
                             val reply = row.comment
-                            val displayReply = remember(reply, threadUserMids) {
-                                if (threadUserMids.isEmpty()) reply else reply.copy(mentions = threadUserMids + reply.mentions)
+                            val displayReply = remember(reply, if ('@' in reply.content) threadUserMids else null) {
+                                mergeThreadMentions(reply, threadUserMids)
                             }
                             CompositionLocalProvider(LocalImageOriginRowKey provides reply.id) {
                                 ReplyRowSurface(
                                     flat = threadedReplies,
-                                    modifier = if (threadedReplies) {
+                                    modifier = (if (threadedReplies) {
                                         Modifier.replyBranchLines(row, threadLineColor, avatarSize, replyIndent)
                                             .padding(start = replyIndent * row.depth, top = ReplyRowTopPadding)
                                     } else {
                                         Modifier.padding(top = 10.dp)
-                                    },
+                                    }).graphicsLayer { alpha = replySortTransition.itemAlpha() },
                                 ) {
                                     BiliCommentItem(
                                         comment = displayReply,
@@ -526,17 +552,6 @@ internal fun ReplyDetailPage(
                         }
                     }
                 }
-
-                SortCrossfadeListOverlay(
-                    exitingItems = replySortTransition.exitingItems, exitAlpha = replySortTransition.exitAlpha,
-                    exitScrollIndex = replySortTransition.exitScrollIndex, exitScrollOffset = replySortTransition.exitScrollOffset,
-                    contentPadding = replyListPadding, spacerHeightsPx = listOf(rootHeightPx, subHeaderHeightPx), key = { "exit-${it.id}" },
-                ) { reply ->
-                    val displayReply = remember(reply, threadUserMids) {
-                        if (threadUserMids.isEmpty()) reply else reply.copy(mentions = threadUserMids + reply.mentions)
-                    }
-                    ExitCommentCard(comment = displayReply, currentMid = currentMid, isSubReply = true)
-                }
             }
 
             detailState.toast?.let { msg ->
@@ -544,6 +559,7 @@ internal fun ReplyDetailPage(
                     text = msg,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .graphicsLayer { translationY = -detailBottomShiftPx() }
                         .padding(bottom = listBottomPadding)
                         .clip(SquircleShape(8.dp))
                         .background(Color(0xCC000000))
@@ -605,7 +621,11 @@ internal fun ReplyDetailPage(
                     }
                 },
                 panelBackground = pageBg, bottomPadding = composerBottomPadding,
-                modifier = Modifier.align(Alignment.BottomCenter).reportBottomBarTop(replyBarBounds).onSizeChanged { bottomStackPx = it.height },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .graphicsLayer { translationY = -detailBottomShiftPx() }
+                    .reportBottomBarTop(replyBarBounds)
+                    .onSizeChanged { bottomStackPx = it.height },
                 backdrop = overlayBackdrop,
             )
         }

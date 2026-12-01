@@ -24,8 +24,8 @@ android {
         applicationId = "erl.bilico"
         minSdk = 26
         targetSdk = 37
-        versionCode = 157
-        versionName = "0.4.0-pre.2"
+        versionCode = 158
+        versionName = "0.4.3-pre.1"
     }
 
     signingConfigs {
@@ -61,6 +61,13 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             isMinifyEnabled = false
+        }
+        /** 迭代验证用：同 applicationId、同签名，直接覆盖已装 release 包，但跳过 R8 / 资源压缩，编译快得多。 */
+        create("fastRelease") {
+            initWith(getByName("release"))
+            isMinifyEnabled = false
+            isShrinkResources = false
+            matchingFallbacks += listOf("release")
         }
     }
 

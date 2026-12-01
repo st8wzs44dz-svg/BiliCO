@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import kotlinx.coroutines.Job
 
 class NavEntry(
     route: Route,
@@ -27,6 +28,12 @@ class NavEntry(
     /** 返回手势把它拉出去的过程中为 true，还没真的出栈。 */
     var previewing by mutableStateOf(false)
 
+    /** 进退场动画实际播放期间为 true（首帧组合与顶栏对齐完成后置位）。 */
+    var animating by mutableStateOf(false)
+
+    /** 底层页面已准备好冻结为单张静态 GPU 快照时为 true。 */
+    var belowFrozen by mutableStateOf(false)
+
     /** 最小化或从融合球还原期间，临时接管展开/收起锚点，不覆盖卡片原始 origin。 */
     var orbOverrideOrigin by mutableStateOf<ExpandOrigin?>(null)
     var minimizingToOrb by mutableStateOf(false)
@@ -36,6 +43,9 @@ class NavEntry(
 
     /** 播放页竖屏收到底部只剩顶栏时为 true，状态栏下方露出浅色底，需切换深色图标。 */
     var collapsedBarVisible by mutableStateOf(false)
+
+    /** 当前正在驱动该页进退场动画的协程；打断时先取消旧任务再切状态。 */
+    var transitionJob: Job? = null
 
     /**
      * 这一页从栈里彻底丢掉时执行（最小化不算，收进球的页面还在）。

@@ -14,10 +14,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.viewinterop.AndroidView
+import erl.bilico.ui.LocalRouteIsTop
+import erl.bilico.ui.LocalRouteKeepSurface
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -354,15 +357,28 @@ actual fun BiliPlayerSurface(
     fullscreen: Boolean,
 ) {
     val alphaProvider = LocalPlayerSurfaceAlpha.current
+    val isTop = LocalRouteIsTop.current
+    val keepSurface = LocalRouteKeepSurface.current
     val useSurfaceView = hdrVideo || preferSurfaceView
     key(useSurfaceView) {
+        val ownTextureView = remember(player) { arrayOfNulls<TextureView>(1) }
+        val ownSurfaceView = remember(player) { arrayOfNulls<SurfaceView>(1) }
         DisposableEffect(player, useSurfaceView) {
             onDispose {
-                player.attachedTextureView?.let { player.exoPlayer.clearVideoTextureView(it) }
-                player.attachedTextureView = null
-                player.attachedSurfaceView?.let { player.exoPlayer.clearVideoSurfaceView(it) }
-                player.attachedSurfaceView = null
-                player.attachedAspectLayout = null
+                val ownedTv = ownTextureView[0]
+                ownTextureView[0] = null
+                if (ownedTv != null && player.attachedTextureView === ownedTv) {
+                    player.exoPlayer.clearVideoTextureView(ownedTv)
+                    player.attachedTextureView = null
+                    player.attachedAspectLayout = null
+                }
+                val ownedSv = ownSurfaceView[0]
+                ownSurfaceView[0] = null
+                if (ownedSv != null && player.attachedSurfaceView === ownedSv) {
+                    player.exoPlayer.clearVideoSurfaceView(ownedSv)
+                    player.attachedSurfaceView = null
+                    player.attachedAspectLayout = null
+                }
             }
         }
         AndroidView(
@@ -391,6 +407,7 @@ actual fun BiliPlayerSurface(
                             }
                         }
                     }.also { sv ->
+                        ownSurfaceView[0] = sv
                         player.attachedSurfaceView = sv
                         player.attachedTextureView = null
                         player.exoPlayer.setVideoSurfaceView(sv)
@@ -407,6 +424,7 @@ actual fun BiliPlayerSurface(
                             requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
                         }
                     }.also { tv ->
+                        ownTextureView[0] = tv
                         player.attachedTextureView = tv
                         player.attachedSurfaceView = null
                         player.exoPlayer.setVideoTextureView(tv)
@@ -434,23 +452,36 @@ actual fun BiliPlayerSurface(
                 if (dim.width > 0 && dim.height > 0) {
                     aspectLayout.setAspectRatio((dim.width.toFloat() * player.pixelWidthHeightRatio) / dim.height.toFloat())
                 }
+                val shouldAttach = keepSurface || isTop
                 if (videoView is SurfaceView) {
-                    if (player.attachedSurfaceView !== videoView) {
+                    if (shouldAttach && player.attachedSurfaceView !== videoView) {
+                        ownSurfaceView[0] = videoView
                         player.attachedAspectLayout = aspectLayout
                         player.attachedSurfaceView = videoView
                         player.attachedTextureView = null
                         player.exoPlayer.setVideoSurfaceView(videoView)
+                    } else if (!shouldAttach && player.attachedSurfaceView === videoView) {
+                        if (ownSurfaceView[0] === videoView) ownSurfaceView[0] = null
+                        player.exoPlayer.clearVideoSurfaceView(videoView)
+                        player.attachedSurfaceView = null
+                        player.attachedAspectLayout = null
                     }
                     // Android 15+：竖屏看评论时温和约束 HDR 峰值余量避免系统把下方评论区压暗发灰，全屏再释放原生峰值。
                     if (hdrVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                         videoView.setDesiredHdrHeadroom(if (fullscreen) 0f else 1.5f)
                     }
                 } else if (videoView is TextureView) {
-                    if (player.attachedTextureView !== videoView) {
+                    if (shouldAttach && player.attachedTextureView !== videoView) {
+                        ownTextureView[0] = videoView
                         player.attachedAspectLayout = aspectLayout
                         player.attachedTextureView = videoView
                         player.attachedSurfaceView = null
                         player.exoPlayer.setVideoTextureView(videoView)
+                    } else if (!shouldAttach && player.attachedTextureView === videoView) {
+                        if (ownTextureView[0] === videoView) ownTextureView[0] = null
+                        player.exoPlayer.clearVideoTextureView(videoView)
+                        player.attachedTextureView = null
+                        player.attachedAspectLayout = null
                     }
                     videoView.alpha = alphaProvider().coerceIn(0f, 1f)
                 }
@@ -458,14 +489,20 @@ actual fun BiliPlayerSurface(
             onRelease = { container ->
                 @Suppress("UNCHECKED_CAST")
                 val (_, videoView) = container.tag as Pair<AspectRatioFrameLayout, View>
-                if (videoView is SurfaceView && player.attachedSurfaceView === videoView) {
-                    player.exoPlayer.clearVideoSurfaceView(videoView)
-                    player.attachedSurfaceView = null
-                    player.attachedAspectLayout = null
-                } else if (videoView is TextureView && player.attachedTextureView === videoView) {
-                    player.exoPlayer.clearVideoTextureView(videoView)
-                    player.attachedTextureView = null
-                    player.attachedAspectLayout = null
+                if (videoView is SurfaceView) {
+                    if (ownSurfaceView[0] === videoView) ownSurfaceView[0] = null
+                    if (player.attachedSurfaceView === videoView) {
+                        player.exoPlayer.clearVideoSurfaceView(videoView)
+                        player.attachedSurfaceView = null
+                        player.attachedAspectLayout = null
+                    }
+                } else if (videoView is TextureView) {
+                    if (ownTextureView[0] === videoView) ownTextureView[0] = null
+                    if (player.attachedTextureView === videoView) {
+                        player.exoPlayer.clearVideoTextureView(videoView)
+                        player.attachedTextureView = null
+                        player.attachedAspectLayout = null
+                    }
                 }
             },
             modifier = modifier,

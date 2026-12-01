@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -39,6 +40,7 @@ import erl.bilico.ui.PinnedBarDensity
 import erl.bilico.ui.Route
 import erl.bilico.ui.TopBarBounds
 import erl.bilico.ui.components.LocalCommentSeek
+import erl.bilico.ui.components.compactNavBarBottomPadding
 import erl.bilico.ui.layerBackdropIf
 import erl.bilico.ui.pageContainerColor
 import erl.bilico.ui.reportTopBarBottom
@@ -111,7 +113,8 @@ internal fun VideoDetailSection(
     val detailLayerBackdrop = barBackdrops?.detail ?: fallbackBackdrop
     val pageBg = pageContainerColor()
     val statusBarDp = with(LocalDensity.current) { rememberStableStatusBarHeightPx().toDp() }
-    val firstRowHeight = statusBarDp + CollapsedBarHeight
+    val splitLandscape = LocalStageSplitLandscape.current
+    val firstRowHeight = if (splitLandscape) statusBarDp else statusBarDp + CollapsedBarHeight
     val toolbarBottom = firstRowHeight + DETAIL_BAR_HEIGHT
     val aid = state.detail?.aid ?: 0L
     val upMid = state.detail?.upMid ?: 0L
@@ -139,7 +142,7 @@ internal fun VideoDetailSection(
             .collectAsStateWithLifecycle(initialValue = model.state.value.sort).value
     }
     val contentTop = firstRowHeight + DETAIL_BAR_HEIGHT + DETAIL_CONTENT_GAP
-    val barBlurActive = blurActive && rememberBarScrolled(detailPager.currentPage, infoListState, commentListState)
+    val barBlurActive = blurActive && replyThread.root == null && rememberBarScrolled(detailPager.currentPage, infoListState, commentListState)
     LaunchedEffect(barBackdrops, barBlurActive) {
         barBackdrops?.detailScrolled = barBlurActive
     }
@@ -158,6 +161,7 @@ internal fun VideoDetailSection(
                 state = detailPager,
                 modifier = Modifier
                     .fillMaxSize()
+                    .drawWithContent { if (!replyThread.coverOpaque) drawContent() }
                     .layerBackdropIf(BlurEffectsEnabled, detailLayerBackdrop)
                     .background(pageBg),
                 beyondViewportPageCount = 0,
@@ -249,11 +253,12 @@ internal fun VideoDetailSection(
             val showQueueFab = detailPager.currentPage == 0 && nav.playQueue.items.isNotEmpty()
             val showCommentFab = detailPager.currentPage == 1 && aid > 0L && replyThread.root == null
             if (showQueueFab || showCommentFab) {
+                val fabBottomInset = minOf(navBarBottom, compactNavBarBottomPadding())
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer { translationY = -detailBottomShiftPx() }
-                        .padding(bottom = navBarBottom),
+                        .padding(bottom = fabBottomInset),
                 ) {
                     PinnedBarDensity {
                         Box(Modifier.fillMaxSize()) {
@@ -307,13 +312,15 @@ internal fun VideoDetailSection(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .drawWithContent { if (!replyThread.coverOpaque) drawContent() }
                     .reportTopBarBottom(detailBarBounds),
                 containerColor = pageBg,
                 backdrop = if (BlurEffectsEnabled && barBlurActive) detailLayerBackdrop else null,
                 materialBackdrop = null,
                 extraHeight = if (commentsSelected) CommentTopGap else 0.dp,
                 topInset = firstRowHeight,
-                showTopRow = detailTopRowVisible,
+                showTopRow = detailTopRowVisible || splitLandscape,
+                fullTopBlur = splitLandscape,
             ) {
                 VideoDetailBar(
                     selected = detailPager.currentPage,

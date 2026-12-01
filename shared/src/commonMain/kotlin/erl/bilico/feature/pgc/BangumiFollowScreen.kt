@@ -14,6 +14,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import erl.bilico.platform.LocalScreenConfig
+import erl.bilico.platform.adaptiveGridColumns
+import erl.bilico.platform.quantizeCoverWidthPx
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -40,9 +42,12 @@ fun BangumiFollowScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
     val density = LocalDensity.current
-    val screenWidthDp = LocalScreenConfig.current.screenWidthDp
-    val coverWidthPx = remember(screenWidthDp, density) {
-        with(density) { ((screenWidthDp.dp - 34.dp) / 2f).roundToPx() }.coerceAtMost(600)
+    val screenConfig = LocalScreenConfig.current
+    val screenWidthDp = screenConfig.screenWidthDp
+    val columns = adaptiveGridColumns(screenConfig, portraitColumns = 2, minCardWidthDp = 240, maxColumns = 4)
+    val coverWidthPx = remember(screenWidthDp, density, columns) {
+        val raw = with(density) { (screenWidthDp.dp / columns - 24.dp).roundToPx() }.coerceIn(1, 640)
+        quantizeCoverWidthPx(raw)
     }
     val coverHeightPx = coverWidthPx * 3 / 2
 
@@ -65,7 +70,7 @@ fun BangumiFollowScreen(
 
     SecondaryGridPage(title = "追番", onBack = nav::pop, gridState = gridState) {
         if (account == null) {
-            item(key = "login", span = { GridItemSpan(2) }) {
+            item(key = "login", span = { GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.fillMaxWidth()) {
                     EmptyState(
                         text = "登录后查看",
@@ -77,7 +82,7 @@ fun BangumiFollowScreen(
         }
 
         if (state.items.isEmpty()) {
-            item(key = "state", span = { GridItemSpan(2) }) {
+            item(key = "state", span = { GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.fillMaxWidth()) {
                     when {
                         state.isLoading -> LoadingState()
@@ -109,7 +114,7 @@ fun BangumiFollowScreen(
         }
 
         if (state.isLoadingMore) {
-            item(key = "loading-more", span = { GridItemSpan(2) }) {
+            item(key = "loading-more", span = { GridItemSpan(maxLineSpan) }) {
                 Box(Modifier.fillMaxWidth()) { LoadingState() }
             }
         }

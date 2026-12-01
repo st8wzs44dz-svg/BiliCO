@@ -1,7 +1,6 @@
 package erl.bilico.feature.video
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -36,9 +35,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import erl.bilico.di.LocalAppContainer
 import erl.bilico.platform.LocalPlatformContext
 import erl.bilico.platform.LocalScreenConfig
-import erl.bilico.platform.setSystemBarsVisible
 import erl.bilico.platform.useNativeFullscreenRotation
 import erl.bilico.platform.writeScreenBrightness
 import erl.bilico.player.LocalPlayerSurfaceAlpha
@@ -46,18 +46,10 @@ import erl.bilico.ui.LocalNavEntry
 import erl.bilico.ui.LocalNavState
 import erl.bilico.ui.LocalRouteIsTop
 import erl.bilico.ui.pageContainerColor
+import io.github.suqi8.coui.kmp.utils.CouiSystemBarsEffect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.min
 import kotlin.math.roundToInt
-
-internal const val COLOROS_VIDEO_ROTATE_DURATION_MS = 450
-
-internal val ColorOSMoveEase = CubicBezierEasing(0.3f, 0.0f, 0.1f, 1.0f)
-
-internal const val ORIENTATION_SETTLE_TIMEOUT_MS = 1500L
-
-internal fun isPortraitVideoStage(videoAspect: Float, inLandscapeFullscreen: Boolean): Boolean =
-    (videoAspect > 0f && videoAspect < 1f) || (videoAspect <= 0f && !inLandscapeFullscreen)
 
 @Composable
 internal fun VideoFullscreenStage(
@@ -113,7 +105,7 @@ internal fun VideoFullscreenStage(
         }
     }
 
-    var preferredSide by remember { mutableIntStateOf(1) }
+    var preferredSide by remember { mutableIntStateOf(currentLandscapeSide(context)) }
     if (!screenLocked && landscapeSide != 0) preferredSide = landscapeSide
 
     val progress = remember { Animatable(if (fullscreen) 1f else 0f) }
@@ -122,8 +114,17 @@ internal fun VideoFullscreenStage(
     val frameHolder = rememberStageFrameHolder()
     val currentOnScreenLockedChange by rememberUpdatedState(onScreenLockedChange)
 
-    StageWindowAttributesEffect(context)
+    val allowLandscape = LocalAppContainer.current?.settings?.allowLandscape?.collectAsStateWithLifecycle()?.value ?: true
+    StageWindowAttributesEffect(context, allowLandscape)
     StagePlatformWindowAttributesEffect()
+
+    // 横屏分栏 ↔ 全屏：视频从左侧分栏宽度向右铺满，退出时反向收回。
+    val landscapeExpand = rememberLandscapeExpand(
+        fullscreen = fullscreen,
+        windowLandscape = windowLandscape,
+        portraitStage = portraitStage,
+        allowLandscape = allowLandscape,
+    )
 
     val isTop = LocalRouteIsTop.current
     val nav = LocalNavState.current
@@ -148,18 +149,19 @@ internal fun VideoFullscreenStage(
     DisposableEffect(Unit) {
         onDispose { writeScreenBrightness(-1f) }
     }
+    var stageBarsVisible by remember { mutableStateOf(true) }
+    CouiSystemBarsEffect(
+        darkStatusBarIcons = false,
+        darkNavigationBarIcons = false,
+        statusBarVisible = false,
+        navigationBarVisible = false,
+        active = { !stageBarsVisible && isTop && navEntry?.exiting != true },
+    )
     LaunchedEffect(navEntry, minSlotPx) {
         if (navEntry == null) return@LaunchedEffect
         snapshotFlow { slotHeight.floatValue > 0f && slotHeight.floatValue <= minSlotPx + 0.5f }
             .distinctUntilChanged()
             .collect { collapsed -> navEntry.collapsedBarVisible = collapsed }
-    }
-    DisposableEffect(context, isTop) {
-        onDispose {
-            if (isTop && (currentFullscreen || currentWindowLandscape)) {
-                setSystemBarsVisible(context, true)
-            }
-        }
     }
 
     StageScreenLockOrientationEffect(
@@ -175,6 +177,7 @@ internal fun VideoFullscreenStage(
         fullscreen = fullscreen,
         portraitStage = portraitStage,
         screenLocked = screenLocked,
+        allowLandscape = allowLandscape,
         progress = progress,
         angle = angle,
         frameHolder = frameHolder,
@@ -182,6 +185,7 @@ internal fun VideoFullscreenStage(
         windowLandscape = { currentWindowLandscape },
         sideDegrees = { sideToDegrees(preferredSide) },
         surfaceViewPlayer = { currentSurfaceViewPlayer },
+        onSystemBarsVisible = { stageBarsVisible = it },
         onSyncStatusBar = { nav?.requestStatusBarSync() },
     )
 
@@ -199,31 +203,44 @@ internal fun VideoFullscreenStage(
         frameHolder = frameHolder,
     )
 
-    LaunchedEffect(fullscreen, windowLandscape, context) {
+    LaunchedEffect(fullscreen, windowLandscape) {
         if (fullscreen && windowLandscape) {
-            setSystemBarsVisible(context, false)
+            stageBarsVisible = false
         }
     }
 
     val currentOnExitFullscreen by rememberUpdatedState(onExitFullscreen)
+    val currentAllowLandscape by rememberUpdatedState(allowLandscape)
     val inStage by remember(portraitStage, windowLandscape) {
         derivedStateOf {
             if (useNativeFullscreenRotation && !portraitStage) {
-                windowLandscape
+                currentFullscreen && windowLandscape
             } else {
-                fullscreen || progress.value > 0.0005f
+                currentFullscreen || progress.value > 0.0005f
+            }
+        }
+    }
+    val landscapeSplitCapable by remember(windowLandscape, portraitStage) {
+        derivedStateOf { currentAllowLandscape && currentWindowLandscape && !currentPortraitStage }
+    }
+    val splitLandscape by remember(windowLandscape) {
+        derivedStateOf {
+            when {
+                !landscapeSplitCapable -> false
+                currentFullscreen -> landscapeExpand.value < 0.9995f
+                else -> !inStage || landscapeExpand.value > 0.0005f
             }
         }
     }
     var pendingReturnHome by remember { mutableStateOf(false) }
-    LaunchedEffect(pendingReturnHome, fullscreen, windowLandscape, inStage) {
-        if (pendingReturnHome && !fullscreen && !windowLandscape && !inStage) {
+    LaunchedEffect(pendingReturnHome, fullscreen, windowLandscape, inStage, allowLandscape) {
+        if (pendingReturnHome && !fullscreen && !inStage && (!windowLandscape || allowLandscape)) {
             pendingReturnHome = false
             nav?.popToMain()
         }
     }
     val returnHome: () -> Unit = {
-        if (fullscreen || windowLandscape || inStage) {
+        if (fullscreen || inStage || (windowLandscape && !allowLandscape)) {
             pendingReturnHome = true
             if (fullscreen) currentOnExitFullscreen()
         } else {
@@ -240,6 +257,7 @@ internal fun VideoFullscreenStage(
     val statusBarPx = rememberStableStatusBarHeightPx()
     var portraitWidth by remember { mutableIntStateOf(0) }
     var portraitHeight by remember { mutableIntStateOf(0) }
+    var splitPlayerWidthPx by remember { mutableIntStateOf(0) }
     val stageBox = remember { IntArray(2) }
     val currentLandscapeForLayer by rememberUpdatedState(windowLandscape)
     val currentCanExpand by rememberUpdatedState(canExpand)
@@ -247,6 +265,7 @@ internal fun VideoFullscreenStage(
     val collapseScroll = remember(minSlotPx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (currentLandscapeForLayer) return Offset.Zero
                 if (source != NestedScrollSource.UserInput &&
                     source != NestedScrollSource.SideEffect
                 ) {
@@ -297,6 +316,24 @@ internal fun VideoFullscreenStage(
     }
 
     val currentFreezeDetailHeight by rememberUpdatedState(freezeDetailHeight)
+    val danmakuCompensation = remember {
+        StageDanmakuCompensation(
+            activeProvider = {
+                !useNativeFullscreenRotation &&
+                    !currentPortraitStage &&
+                    !currentLandscapeForLayer &&
+                    (!currentSurfaceViewPlayer || frameHolder.frozen) &&
+                    (currentFullscreen || progress.value > 0.0005f)
+            },
+            fullscreenProvider = { currentFullscreen },
+            progressProvider = { progress.value },
+            scaleProvider = {
+                val stageW = stageBox[0]
+                val stageH = stageBox[1]
+                if (stageW > 0 && stageH > 0) stageScale(Size(stageW.toFloat(), stageH.toFloat())) else null
+            },
+        )
+    }
     val detailBottomShiftPx: () -> Float = remember(minSlotPx) {
         {
             if (!portraitResizable || !currentFreezeDetailHeight || currentLandscapeForLayer) {
@@ -318,7 +355,17 @@ internal fun VideoFullscreenStage(
                     .graphicsLayer {}
                     .nestedScroll(collapseScroll)
                     .drawWithContent {
-                        if (!windowLandscape && progress.value < 0.9995f) {
+                        if (splitLandscape) {
+                            drawContent()
+                            val compAlpha = if (brightnessOwnerActive) {
+                                brightnessController.detailCompensationAlpha
+                            } else {
+                                0f
+                            }
+                            if (compAlpha > 0.004f) {
+                                drawRect(Color.Black.copy(alpha = compAlpha))
+                            }
+                        } else if (!windowLandscape && progress.value < 0.9995f) {
                             val hideTop = if (portraitResizable && collapseAlpha() <= 0.001f) {
                                 val currentVideoH = slotMetrics[1]
                                 val currentDetailTop = (currentVideoH - minSlotPx).roundToInt().coerceAtLeast(0)
@@ -350,6 +397,7 @@ internal fun VideoFullscreenStage(
                     CompositionLocalProvider(
                         LocalDetailBottomShiftPx provides detailBottomShiftPx,
                         LocalDetailTopRowVisible provides barFading,
+                        LocalStageSplitLandscape provides splitLandscape,
                     ) {
                         detailContent()
                     }
@@ -357,21 +405,14 @@ internal fun VideoFullscreenStage(
             )
 
             // 1: 竖屏视频槽 + 全屏渐黑遮罩
-            Box(
-                modifier = Modifier.drawBehind {
-                    val p = if (windowLandscape) 1f else progress.value
-                    if (p < 0.9995f) {
-                        val slotAlpha = if (portraitResizable) (1f - collapseAlpha()).coerceIn(0f, 1f) else 1f
-                        if (slotAlpha > 0.001f) {
-                            drawRect(
-                                color = Color.Black.copy(alpha = slotAlpha),
-                                topLeft = Offset(0f, statusBarPx),
-                                size = Size(size.width, slotMetrics[1]),
-                            )
-                        }
-                    }
-                    if (p > 0.0005f) drawRect(Color.Black.copy(alpha = p.coerceIn(0f, 1f)))
-                },
+            StageScrimLayer(
+                splitLandscape = splitLandscape,
+                windowLandscape = windowLandscape,
+                progress = { progress.value },
+                portraitResizable = portraitResizable,
+                collapseAlpha = collapseAlpha,
+                slotHeightPx = slotMetrics[1],
+                statusBarPx = statusBarPx,
             )
 
             // 2: 播放器
@@ -392,7 +433,7 @@ internal fun VideoFullscreenStage(
                             0f
                         }
                         alpha = if (!windowLandscape && portraitResizable) (1f - collapseAlpha()).coerceIn(0f, 1f) else 1f
-                        clip = !windowLandscape
+                        clip = !windowLandscape || splitLandscape
                     } else if (currentPortraitStage) {
                         val portH = stageBox[1].toFloat()
                         val slotH = slotMetrics[1]
@@ -440,6 +481,7 @@ internal fun VideoFullscreenStage(
                     }
                     CompositionLocalProvider(
                         LocalStageScale provides stageScale,
+                        LocalStageDanmakuCompensation provides danmakuCompensation,
                         LocalStageOpaquePlayer provides !portraitStage,
                         LocalStageVideoAspect provides aspect,
                         LocalStageFrozenVideo provides frameHolder.frozen,
@@ -449,6 +491,7 @@ internal fun VideoFullscreenStage(
                         LocalStageReturnHome provides returnHome,
                         LocalStageScreenLockObserver provides currentOnScreenLockedChange,
                         LocalPlayerBrightnessController provides brightnessController,
+                        LocalStageSplitLandscape provides splitLandscape,
                     ) {
                         playerContent()
                         StageFrozenFrame(frameHolder)
@@ -457,33 +500,28 @@ internal fun VideoFullscreenStage(
             )
 
             // 3: 竖屏附加层与折叠顶栏
-            Box(
-                modifier = Modifier.drawWithContent { if (!windowLandscape && !inStage) drawContent() },
-                content = {
-                    if (!windowLandscape && !inStage) {
-                        CompositionLocalProvider(
-                            LocalPortraitSlotHeight provides slotHeight,
-                            LocalStageReturnHome provides returnHome,
-                        ) {
-                            portraitOverlay()
-                            if (portraitResizable) {
-                                CollapsedBarSlot(barFading) {
-                                    Box(
-                                        modifier = Modifier.graphicsLayer {
-                                            alpha = collapseAlpha()
-                                        },
-                                    ) { portraitCollapsedBar() }
-                                }
-                            }
-                        }
-                    }
-                },
+            StagePortraitOverlayLayer(
+                splitLandscape = splitLandscape,
+                windowLandscape = windowLandscape,
+                inStage = inStage,
+                portraitResizable = portraitResizable,
+                barFading = barFading,
+                slotHeight = slotHeight,
+                returnHome = returnHome,
+                collapseAlpha = collapseAlpha,
+                portraitOverlay = portraitOverlay,
+                portraitCollapsedBar = portraitCollapsedBar,
             )
         },
         modifier = Modifier
             .fillMaxSize()
             .drawBehind {
-                if (windowLandscape || progress.value >= 0.9995f) {
+                if (splitLandscape) {
+                    drawRect(pageSurface)
+                    if (splitPlayerWidthPx > 0) {
+                        drawRect(Color.Black, size = Size(splitPlayerWidthPx.toFloat(), size.height))
+                    }
+                } else if (windowLandscape || progress.value >= 0.9995f) {
                     drawRect(Color.Black)
                 } else {
                     drawRect(pageSurface)
@@ -500,6 +538,15 @@ internal fun VideoFullscreenStage(
             portraitWidth = winW
             portraitHeight = winH
         }
+        val isSplit = splitLandscape
+        val splitDetailW = if (isSplit) {
+            min((winW * 0.42f).roundToInt(), with(density) { 420.dp.roundToPx() })
+                .coerceIn(1, (winW - 1).coerceAtLeast(1))
+        } else {
+            0
+        }
+        val splitPlayerW = if (isSplit) (winW - splitDetailW).coerceAtLeast(1) else winW
+        splitPlayerWidthPx = splitPlayerW
         val portW = if (portraitWidth > 0) portraitWidth else min(winW, winH)
         val portH = if (portraitHeight > 0) portraitHeight else maxOf(winW, winH)
         val videoH = if (portraitResizable) {
@@ -522,6 +569,8 @@ internal fun VideoFullscreenStage(
             slotFloor[0] = minSlotPx
             min(portW * 9f / 16f, portH * 0.7f).also { slotMetrics[1] = it }
         }
+        danmakuCompensation.portraitWidthPx = portW
+        danmakuCompensation.portraitHeightPx = videoH.roundToInt().coerceAtLeast(1)
         val detailTop = if (portraitResizable) {
             (videoH - minSlotPx).roundToInt().coerceAtLeast(0)
         } else {
@@ -534,10 +583,25 @@ internal fun VideoFullscreenStage(
         }
 
         val detail = measurables[0].measure(
-            Constraints.fixed(portW, (portH - detailMeasureTop).coerceAtLeast(1)),
+            if (isSplit) {
+                Constraints.fixed(splitDetailW, winH)
+            } else {
+                Constraints.fixed(portW, (portH - detailMeasureTop).coerceAtLeast(1))
+            },
         )
         val backdrop = measurables[1].measure(Constraints.fixed(winW, winH))
         val playerConstraints = when {
+            isSplit -> {
+                val expand = if (landscapeSplitCapable) landscapeExpand.value else 0f
+                val expandW = if (expand <= 0.001f) {
+                    splitPlayerW
+                } else {
+                    lerp(splitPlayerW.toFloat(), winW.toFloat(), expand)
+                        .roundToInt()
+                        .coerceIn(1, winW)
+                }
+                Constraints.fixed(expandW, winH)
+            }
             windowLandscape -> Constraints.fixed(winW, winH)
             surfaceViewPlayer && !frameHolder.frozen && !(inStage && portraitStage) ->
                 Constraints.fixed(portW, videoH.roundToInt().coerceAtLeast(1))
@@ -562,7 +626,11 @@ internal fun VideoFullscreenStage(
         val player = measurables[2].measure(playerConstraints)
         val overlay = measurables[3].measure(Constraints.fixed(winW, winH))
         layout(winW, winH) {
-            detail.place(0, if (windowLandscape) 0 else detailTop)
+            if (isSplit) {
+                detail.place(splitPlayerW, 0)
+            } else {
+                detail.place(0, if (windowLandscape) 0 else detailTop)
+            }
             backdrop.place(0, 0)
             player.place(0, 0)
             overlay.place(0, 0)

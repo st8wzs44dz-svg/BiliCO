@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -196,7 +197,9 @@ internal fun FeedCard(
     val appDarkTheme = scheme.surface.luminance() < 0.5f
     // 长按卡片在手指位置弹同一个三点菜单，不跳到播放页也不走卡片点击。
     val pressState = rememberPreciseClickState()
-    var menuExpanded by remember { mutableStateOf(false) }
+    var menuActivated by remember(video.bvid) { mutableStateOf(false) }
+    var moreExpanded by remember(video.bvid) { mutableStateOf(false) }
+    var longPressExpanded by remember(video.bvid) { mutableStateOf(false) }
     var coverReady by remember(coverUrl) { mutableStateOf(false) }
     var coverImage by remember(coverUrl) { mutableStateOf<Image?>(null) }
     var cardSize by remember { mutableStateOf(IntSize.Zero) }
@@ -215,10 +218,11 @@ internal fun FeedCard(
     val titleColor = backdrop?.titleColor ?: scheme.onSurface
     val secondaryTextColor = backdrop?.secondaryTextColor ?: scheme.onSurfaceSecondary
     val statsColor = backdrop?.statsColor ?: Color.White
-    val cardMenuItems = rememberVideoCardMenuItems(
-        video = video,
-        onWatchLater = onWatchLater,
-    )
+    val sharedMenuItems = if (menuActivated) {
+        rememberVideoCardMenuItems(video = video, onWatchLater = onWatchLater)
+    } else {
+        null
+    }
 
     Box(modifier) {
         Card(
@@ -227,7 +231,10 @@ internal fun FeedCard(
                 .preciseClickAnchor(pressState),
             insideMargin = PaddingValues(0.dp),
             onClick = onOpen,
-            onLongPress = { menuExpanded = true },
+            onLongPress = {
+                menuActivated = true
+                longPressExpanded = true
+            },
         ) {
             Box(Modifier.fillMaxWidth().onSizeChanged { cardSize = it }) {
                 // 封面与镜像翻转模糊共用底层图层，超出卡片圆角轮廓的部分由 Card 直接裁剪。
@@ -350,26 +357,51 @@ internal fun FeedCard(
                                     )
                                 }
                             }
-                            MoreMenu(
-                                onWatchLater = onWatchLater,
-                                onShare = { shareVideo(context, video) },
-                                items = cardMenuItems,
-                                tint = secondaryTextColor,
-                                buttonSize = metrics.moreButtonSize,
-                                iconSize = metrics.moreIconSize,
-                            )
+                            Box {
+                                Box(
+                                    modifier = Modifier
+                                        .size(metrics.moreButtonSize)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = {
+                                                menuActivated = true
+                                                moreExpanded = true
+                                            },
+                                        )
+                                        .semantics { contentDescription = "更多" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = COUIIcons.More,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(metrics.moreIconSize),
+                                        tint = secondaryTextColor,
+                                    )
+                                }
+                                if (sharedMenuItems != null) {
+                                    CouiPopupMenu(
+                                        show = moreExpanded,
+                                        onDismiss = { moreExpanded = false },
+                                        items = sharedMenuItems,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        CouiPopupMenu(
-            show = menuExpanded,
-            onDismiss = { menuExpanded = false },
-            items = cardMenuItems,
-            preciseClickState = pressState,
-        )
+        if (sharedMenuItems != null) {
+            CouiPopupMenu(
+                show = longPressExpanded,
+                onDismiss = { longPressExpanded = false },
+                items = sharedMenuItems,
+                preciseClickState = pressState,
+            )
+        }
     }
 }
 

@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -35,6 +36,7 @@ import erl.bilico.feature.video.DanmakuTimeline
 import erl.bilico.feature.video.FIXED_DURATION_MS
 import erl.bilico.feature.video.FullscreenDanmakuComposer
 import erl.bilico.feature.video.LocalStageReturnHome
+import erl.bilico.feature.video.LocalStageSplitLandscape
 import erl.bilico.feature.video.VideoFullscreenStage
 import erl.bilico.feature.video.VideoMessageToast
 import erl.bilico.feature.video.VideoPlayer
@@ -108,7 +110,11 @@ fun LiveRoomScreen(
     val player = rememberPlaybackPlayer("live-$roomId") { buildConfiguredBiliPlayer(context) }
     val playbackEntry = LocalNavEntry.current
     DisposableEffect(playbackEntry, roomId) {
-        playbackEntry?.onDiscard = { releasePlaybackPlayer("live-$roomId") }
+        playbackEntry?.onDiscard = {
+            val hasOtherSameRoom = nav.stack.any { it !== playbackEntry && (it.route as? Route.LiveRoom)?.roomId == roomId } ||
+                (nav.minimizedEntry != null && nav.minimizedEntry !== playbackEntry && (nav.minimizedEntry?.route as? Route.LiveRoom)?.roomId == roomId)
+            if (!hasOtherSameRoom) releasePlaybackPlayer("live-$roomId")
+        }
         onDispose { }
     }
 
@@ -129,7 +135,7 @@ fun LiveRoomScreen(
     var scDrawerVisible by remember { mutableStateOf(false) }
     var danmakuDraft by rememberSaveable(roomId) { mutableStateOf("") }
 
-    var isPlaying by remember { mutableStateOf(false) }
+    var isPlaying by remember(player) { mutableStateOf(player.isPlaying) }
     var isBuffering by remember { mutableStateOf(false) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var errorEvent by remember { mutableStateOf<String?>(null) }
@@ -427,6 +433,13 @@ fun LiveRoomScreen(
                 inPipMode = inPipMode,
                 liveMode = true,
                 statusText = if (state.onlyAudio) "黑听中" else state.statusText(),
+                onRefreshLive = {
+                    refetched = 0
+                    playerError = null
+                    errorEvent = null
+                    viewModel.reconnect()
+                    liveMessage = "正在重连直播间与弹幕"
+                },
                 audioOnly = state.onlyAudio,
                 onToggleAudioOnly = {
                     viewModel.toggleOnlyAudio()
@@ -515,7 +528,12 @@ fun LiveRoomScreen(
         },
         detailContent = {
             val navBarBottom = rememberStableNavBarBottomDp()
-            Column(modifier = Modifier.fillMaxSize()) {
+            val splitLandscape = LocalStageSplitLandscape.current
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (splitLandscape) Modifier.statusBarsPadding() else Modifier),
+            ) {
                 when {
                     state.isLoading -> LoadingState(
                         modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -574,21 +592,6 @@ fun LiveRoomScreen(
     if (!fullscreen) {
         RenderLiveDialogs(inlineInStage = false)
     }
-}
-
-private fun LiveRoomUiState.statusText(): String {
-    val detail = detail ?: return ""
-    if (!detail.isLive) return "未开播"
-    return if (playback == null) "加载中" else "直播中"
-}
-
-private fun LiveRoomUiState.qualityLabel(): String? {
-    val playback = playback ?: return null
-    val label = playback.qualities
-        .firstOrNull { it.quality == activeQuality }
-        ?.label
-        ?.takeIf { it.isNotBlank() }
-    return label ?: activeQuality.takeIf { it > 0 }?.let { "${it}P" }
 }
 
 private const val MAX_OVERLAY_DANMAKU = 600

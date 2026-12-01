@@ -30,7 +30,6 @@ import io.github.suqi8.coui.kmp.basic.BottomFloatingNavigationBarDefaults
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,7 +40,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +61,7 @@ import erl.bilico.ui.TopBarBounds
 import erl.bilico.ui.components.EmptyState
 import erl.bilico.ui.components.ErrorState
 import erl.bilico.ui.components.LoadingState
+import erl.bilico.ui.components.compactNavBarBottomPadding
 import erl.bilico.ui.components.navBottomPadding
 import erl.bilico.ui.rememberImageOriginScope
 import erl.bilico.ui.reportBottomBarTop
@@ -142,14 +141,11 @@ fun CommentTab(
     val visibleComments = remember(state.items, blocks) {
         state.items.mapNotNull { blocks.filterCommentTree(it) }
     }
-    val sortTransition = rememberSortCrossfadeTransition(
+    val sortTransition = rememberSortFadeTransition(
         renderedSort = state.renderedSort,
         items = visibleComments,
         resetKey = "$type-$oid",
-        scrollIndexProvider = { listState.firstVisibleItemIndex },
-        scrollOffsetProvider = { listState.firstVisibleItemScrollOffset },
     )
-    var headerHeightPx by remember { mutableIntStateOf(0) }
     val currentMid = account?.mid ?: container.session.mid()
     val flat = type == 1 // 视频和番剧评论共用的类型。
     val localThreadController = remember { ReplyThreadController() }
@@ -260,10 +256,10 @@ fun CommentTab(
                         contentPadding = effectiveListPadding,
                     ) {
                         if (!sortInToolbar) item(key = "header") {
-                            Box(Modifier.fillMaxWidth().onSizeChanged { headerHeightPx = it.height }) {
-                                if (flat) {
-                                    VideoCommentSortChips(state.sort, viewModel::selectSort)
-                                } else Row(
+                            if (flat) {
+                                VideoCommentSortChips(state.sort, viewModel::selectSort)
+                            } else {
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(bottom = 4.dp),
@@ -322,13 +318,19 @@ fun CommentTab(
                                     )
                                 }
                                 if (flat) {
-                                    Box(Modifier.fillMaxWidth().padding(top = if (sortInToolbar) 8.dp else 12.dp)) { commentRow() }
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = if (sortInToolbar) 8.dp else 12.dp)
+                                            .graphicsLayer { alpha = sortTransition.itemAlpha() },
+                                    ) { commentRow() }
                                 } else {
                                     // 灰底页面 → 白卡片 → 浅灰楼中楼，三层配色照微博评论那套来。
                                     Card(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(top = 10.dp),
+                                            .padding(top = 10.dp)
+                                            .graphicsLayer { alpha = sortTransition.itemAlpha() },
                                         insideMargin = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                                         onClick = { threadController.open(comment) },
                                     ) { commentRow() }
@@ -354,7 +356,8 @@ fun CommentTab(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(48.dp),
+                                        .height(48.dp)
+                                        .graphicsLayer { alpha = sortTransition.itemAlpha() },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
@@ -365,18 +368,6 @@ fun CommentTab(
                                 }
                             }
                         }
-                    }
-
-                    SortCrossfadeListOverlay(
-                        exitingItems = sortTransition.exitingItems,
-                        exitAlpha = sortTransition.exitAlpha,
-                        exitScrollIndex = sortTransition.exitScrollIndex,
-                        exitScrollOffset = sortTransition.exitScrollOffset,
-                        contentPadding = effectiveListPadding,
-                        spacerHeightsPx = if (sortInToolbar) emptyList() else listOf(headerHeightPx),
-                        key = { "exit-${it.id}" },
-                    ) { comment ->
-                        ExitCommentCard(comment = comment, currentMid = currentMid)
                     }
                 }
             }
@@ -410,10 +401,11 @@ fun CommentTab(
                     },
                 )
             }
+            val fabBottomInset = minOf(bottomInset, compactNavBarBottomPadding())
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(bottom = bottomInset),
+                    .padding(bottom = fabBottomInset),
             ) {
                 PinnedBarDensity {
                     Box(Modifier.fillMaxSize()) {
