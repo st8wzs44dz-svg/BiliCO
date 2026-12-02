@@ -330,6 +330,12 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         installPrimaryItem(playback.item, generation, playWhenReady, controlAudioPlayer = false)
     }
 
+    private fun obtainAudioPlayer(): AVPlayer = audioPlayer ?: AVPlayer().also {
+        it.automaticallyWaitsToMinimizeStalling = true
+        it.audiovisualBackgroundPlaybackPolicy = avPlayer.audiovisualBackgroundPlaybackPolicy
+        audioPlayer = it
+    }
+
     private fun attachDirectMedia(
         generation: Int,
         videoUrl: String,
@@ -342,7 +348,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         if (localDirect != null) {
             localHttpServer = localDirect.localServer
             if (localDirect.audioItem != null) {
-                val ap = audioPlayer ?: AVPlayer().also { it.automaticallyWaitsToMinimizeStalling = true; audioPlayer = it }
+                val ap = obtainAudioPlayer()
                 applyVolume(ap)
                 ap.replaceCurrentItemWithPlayerItem(localDirect.audioItem)
             } else {
@@ -357,10 +363,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         }
         if (!audioUrl.isNullOrBlank()) {
             buildDirectPlayerItem(audioUrl, isAudio = true, headers = headers)?.let { aItem ->
-                val ap = audioPlayer ?: AVPlayer().also {
-                    it.automaticallyWaitsToMinimizeStalling = true
-                    audioPlayer = it
-                }
+                val ap = obtainAudioPlayer()
                 applyVolume(ap)
                 ap.replaceCurrentItemWithPlayerItem(aItem)
             }
@@ -385,11 +388,20 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
     actual fun stop() = clearMediaItems()
 
     actual fun play() {
+        val wasEnded = lastReportedState == PlayerStates.STATE_ENDED
         desiredPlayWhenReady = true
-        if (lastReportedState == PlayerStates.STATE_ENDED) lastReportedState = PlayerStates.STATE_READY
+        if (wasEnded) lastReportedState = PlayerStates.STATE_READY
         notifyPlayIntentIfChanged()
         dispatch_async(dispatch_get_main_queue()) {
             ensureAudioSession()
+            val shouldRestart = wasEnded ||
+                (!isLiveMedia && duration > 0L && currentPosition >= (duration - 250L).coerceAtLeast(0L))
+            if (shouldRestart) {
+                startedReportedGeneration = -1
+                val zero = CMTimeMake(value = 0, timescale = 1000)
+                avPlayer.seekToTime(zero)
+                audioPlayer?.seekToTime(zero)
+            }
             applyVolume(avPlayer)
             avPlayer.play()
             avPlayer.rate = desiredSpeed
@@ -413,6 +425,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
     }
 
     actual fun seekTo(positionMs: Long) {
+        if (lastReportedState == PlayerStates.STATE_ENDED) lastReportedState = PlayerStates.STATE_READY
         val target = CMTimeMakeWithSeconds(positionMs.coerceAtLeast(0L) / 1000.0, preferredTimescale = 1000)
         dispatch_async(dispatch_get_main_queue()) {
             avPlayer.seekToTime(target)
@@ -424,40 +437,26 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
     actual fun setPlaybackSpeed(speed: Float) {
         desiredSpeed = speed.coerceIn(0.25f, 4f)
         dispatch_async(dispatch_get_main_queue()) {
-            if (desiredPlayWhenReady) {
-                avPlayer.rate = desiredSpeed
-                audioPlayer?.rate = desiredSpeed
-            }
+            if (!desiredPlayWhenReady) return@dispatch_async
+            if (avPlayer.rate != desiredSpeed) avPlayer.rate = desiredSpeed
+            audioPlayer?.let { ap -> if (ap.rate != desiredSpeed) ap.rate = desiredSpeed }
         }
     }
 
-    actual fun addListener(listener: BiliPlayerListener) {
-        if (!listeners.contains(listener)) listeners.add(listener)
-    }
-
-    actual fun removeListener(listener: BiliPlayerListener) {
-        listeners.remove(listener)
-    }
-
+    actual fun addListener(listener: BiliPlayerListener) { if (!listeners.contains(listener)) listeners.add(listener) }
+    actual fun removeListener(listener: BiliPlayerListener) { listeners.remove(listener) }
     actual fun captureCurrentFrame(): ImageBitmap? = captureBiliPlayerFrame(avPlayer, videoOutput)
 
     actual fun release() {
         released = true
         dispatch_async(dispatch_get_main_queue()) {
-            statusTimer?.invalidate()
-            statusTimer = null
-            timeObserver?.let { avPlayer.removeTimeObserver(it) }
-            timeObserver = null
-            resetActiveMedia()
-            audioPlayer = null
-            listeners.clear()
+            statusTimer?.invalidate(); statusTimer = null
+            timeObserver?.let { avPlayer.removeTimeObserver(it) }; timeObserver = null
+            resetActiveMedia(); audioPlayer = null; listeners.clear()
         }
     }
 
-    private fun applyVolume(target: AVPlayer) {
-        target.muted = desiredVolume <= 0f
-        target.volume = desiredVolume
-    }
+    private fun applyVolume(target: AVPlayer) { target.muted = desiredVolume <= 0f; target.volume = desiredVolume }
 
     private fun notifyPlayIntentIfChanged() {
         val playIntentNow = hasPlayIntent

@@ -234,6 +234,28 @@ actual fun currentWindowLandscapeOrientation(context: PlatformContext): Platform
     }
 }
 
+@SuppressLint("NewApi")
+actual fun platformMaxScreenWidthDp(context: PlatformContext): Int {
+    val ctx = context.androidContext
+    val density = ctx.resources.displayMetrics.density.takeIf { it > 0f } ?: 1f
+    val shortSidePx = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val wm = AndroidPlatformBridge.currentActivity()?.windowManager
+                ?: ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            val bounds = wm?.maximumWindowMetrics?.bounds
+            if (bounds != null) minOf(bounds.width(), bounds.height()) else fallbackShortSidePx(ctx)
+        } else {
+            fallbackShortSidePx(ctx)
+        }
+    }.getOrElse { fallbackShortSidePx(ctx) }
+    return (shortSidePx / density).toInt()
+}
+
+private fun fallbackShortSidePx(context: Context): Int {
+    val metrics = context.resources.displayMetrics
+    return minOf(metrics.widthPixels, metrics.heightPixels)
+}
+
 actual fun setSystemBarsVisible(context: PlatformContext, visible: Boolean) {
     runOnMain {
         val window = AndroidPlatformBridge.currentActivity()?.window ?: return@runOnMain
@@ -266,13 +288,13 @@ actual fun currentAppVersionCode(context: PlatformContext): Long =
             @Suppress("DEPRECATION")
             info.versionCode.toLong()
         }
-    }.getOrDefault(137L)
+    }.getOrDefault(142L)
 
 actual fun currentAppVersionName(context: PlatformContext): String =
     runCatching {
         val pm = context.androidContext.packageManager
         pm.getPackageInfo(context.androidContext.packageName, 0).versionName
-    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.4.0"
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.4.4-pre"
 
 private val ChipTabCausticDark = Color(0x33FFFFFF)
 private val ChipTabCausticBottomOffset = 4.299988.dp
@@ -501,7 +523,7 @@ actual fun rememberDeviceOrientationSide(mode: Int): Int {
                     pendingTarget = target
                     val task = Runnable { side = target; pendingRunnable = null; pendingTarget = null }
                     pendingRunnable = task
-                    mainHandler.postDelayed(task, 300L)
+                    mainHandler.postDelayed(task, 500L)
                 }
             }
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit

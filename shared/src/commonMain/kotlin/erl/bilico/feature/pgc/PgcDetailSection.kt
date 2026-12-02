@@ -14,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import erl.bilico.di.AppContainer
@@ -25,6 +26,7 @@ import erl.bilico.feature.video.DETAIL_BAR_HEIGHT
 import erl.bilico.feature.video.DETAIL_CONTENT_GAP
 import erl.bilico.feature.video.DetailBarGlassSurface
 import erl.bilico.feature.video.LocalDetailTopRowVisible
+import erl.bilico.feature.video.LocalStageSplitLandscape
 import erl.bilico.feature.video.VideoBarBackdrops
 import erl.bilico.feature.video.VideoDetailBar
 import erl.bilico.feature.video.rememberBarScrolled
@@ -80,10 +82,10 @@ internal fun PgcDetailSection(
     val detailLayerBackdrop = barBackdrops?.detail ?: fallbackBackdrop
     val pageBg = pageContainerColor()
     val statusBarDp = with(LocalDensity.current) { rememberStableStatusBarHeightPx().toDp() }
-    val firstRowHeight = statusBarDp + CollapsedBarHeight
+    val firstRowHeight = if (LocalStageSplitLandscape.current) statusBarDp else statusBarDp + CollapsedBarHeight
     val contentTop = firstRowHeight + DETAIL_BAR_HEIGHT + DETAIL_CONTENT_GAP
-    // 与普通视频详情页一致：停在顶部时不启用毛玻璃。
-    val barBlurActive = blurActive && rememberBarScrolled(detailPager.currentPage, infoListState, commentListState)
+    // 与普通视频详情页一致：停在顶部或楼中楼覆盖时不启用毛玻璃。
+    val barBlurActive = blurActive && replyThread.root == null && rememberBarScrolled(detailPager.currentPage, infoListState, commentListState)
     LaunchedEffect(barBackdrops, barBlurActive) {
         barBackdrops?.detailScrolled = barBlurActive
     }
@@ -99,6 +101,7 @@ internal fun PgcDetailSection(
             state = detailPager,
             modifier = Modifier
                 .fillMaxSize()
+                .drawWithContent { if (!replyThread.coverOpaque) drawContent() }
                 .layerBackdropIf(BlurEffectsEnabled, detailLayerBackdrop)
                 .background(pageBg),
             beyondViewportPageCount = 0,
@@ -153,6 +156,7 @@ internal fun PgcDetailSection(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
+                .drawWithContent { if (!replyThread.coverOpaque) drawContent() }
                 .reportTopBarBottom(detailBarBounds),
             containerColor = pageBg,
             backdrop = if (BlurEffectsEnabled && barBlurActive) detailLayerBackdrop else null,
@@ -160,7 +164,8 @@ internal fun PgcDetailSection(
             // 与视频详情页一致：模糊与渐隐都收在栏的下沿。
             extraHeight = 0.dp,
             topInset = firstRowHeight,
-            showTopRow = LocalDetailTopRowVisible.current,
+            showTopRow = LocalDetailTopRowVisible.current || LocalStageSplitLandscape.current,
+            fullTopBlur = LocalStageSplitLandscape.current,
         ) {
             VideoDetailBar(
                 selected = detailPager.currentPage,
