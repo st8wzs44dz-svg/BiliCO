@@ -182,8 +182,8 @@ class HistoryViewModel(
         )
         updateTabState(tab) {
             it.copy(
-                isInitialLoading = it.items.isEmpty(),
-                isRefreshing = it.items.isNotEmpty(),
+                isInitialLoading = false,
+                isRefreshing = true,
                 isLoadingMore = false,
                 error = null,
             )

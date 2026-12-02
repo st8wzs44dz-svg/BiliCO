@@ -211,12 +211,12 @@ actual fun rememberPlatformSystemBarsApplier(context: PlatformContext): CouiSyst
 
 actual fun currentAppVersionCode(context: PlatformContext): Long {
     val raw = NSBundle.mainBundle.infoDictionary?.get("CFBundleVersion") as? String
-    return raw?.toLongOrNull() ?: 140L
+    return raw?.toLongOrNull() ?: 142L
 }
 
 actual fun currentAppVersionName(context: PlatformContext): String {
     val raw = NSBundle.mainBundle.infoDictionary?.get("CFBundleShortVersionString") as? String
-    return raw?.ifBlank { null } ?: "0.4.2-pre"
+    return raw?.ifBlank { null } ?: "0.4.4-pre"
 }
 
 private val ChipTabCausticDark = Color(0x33FFFFFF)
@@ -382,9 +382,9 @@ actual fun rememberDeviceOrientationSide(mode: Int): Int {
         if (!manager.accelerometerAvailable) {
             return@DisposableEffect onDispose {}
         }
-        manager.accelerometerUpdateInterval = 0.12
+        manager.accelerometerUpdateInterval = 0.1
         var pendingTarget: Int? = null
-        var pendingTicks = 0
+        var pendingSinceMs = 0L
         manager.startAccelerometerUpdatesToQueue(NSOperationQueue.mainQueue) { data, _ ->
             val accel = data ?: return@startAccelerometerUpdatesToQueue
             val (ax, ay) = accel.acceleration.useContents { x to y }
@@ -403,17 +403,16 @@ actual fun rememberDeviceOrientationSide(mode: Int): Int {
             }
             if (target == null || target == side) {
                 pendingTarget = null
-                pendingTicks = 0
+                pendingSinceMs = 0L
             } else if (pendingTarget == target) {
-                pendingTicks++
-                if (pendingTicks >= 2) {
+                if (uptimeMillis() - pendingSinceMs >= 500L) {
                     side = target
                     pendingTarget = null
-                    pendingTicks = 0
+                    pendingSinceMs = 0L
                 }
             } else {
                 pendingTarget = target
-                pendingTicks = 1
+                pendingSinceMs = uptimeMillis()
             }
         }
         onDispose { manager.stopAccelerometerUpdates() }

@@ -19,6 +19,7 @@ import erl.bilico.player.BindPlaybackSession
 import erl.bilico.player.PlaybackBridge
 import erl.bilico.player.PlaybackVideoInteraction
 import erl.bilico.player.PlayerStates
+import erl.bilico.player.hasPlayIntent
 import erl.bilico.ui.NavState
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -61,6 +62,16 @@ internal class VideoPlaybackClock {
     private companion object {
         const val SEEK_HOLD_WINDOW_MS = 1200L
         const val SEEK_SETTLE_TOLERANCE_MS = 1500L
+    }
+}
+
+/** 统一播放/暂停切换；处于播完态时先执行 [onRestartEnded] 再从头播放。 */
+internal inline fun BiliPlayer.togglePlaybackOrReplay(onRestartEnded: () -> Unit = {}) {
+    if (isPlaying) {
+        pause()
+    } else {
+        if (playbackState == PlayerStates.STATE_ENDED) onRestartEnded()
+        play()
     }
 }
 
@@ -171,7 +182,7 @@ internal fun VideoPlaybackEffects(
     LaunchedEffect(isTop, player) {
         if (!isTop) {
             loadedCid = null
-            if (player.isPlaying || player.playWhenReady) {
+            if (player.isPlaying || player.hasPlayIntent) {
                 interruptedByNavPush = true
             }
         }

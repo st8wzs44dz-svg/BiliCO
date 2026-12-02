@@ -7,12 +7,17 @@ import erl.bilico.data.repository.FeedRepository
 import erl.bilico.data.session.SessionRepository
 import erl.bilico.data.settings.SettingsRepository
 import erl.bilico.platform.PlatformContext
+import erl.bilico.platform.currentTimeMillis
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+/** 确保 isRefreshing=true 至少被 Compose 观察到数帧，避免同帧合流导致下拉刷新停在「刷新中…」。 */
+private const val MinRefreshIndicatorMillis = 120L
 
 data class FeedUiState(
     val items: List<FeedVideo> = emptyList(),
@@ -39,6 +44,7 @@ class FeedViewModel(
 
     private var nextPage = 1
     private var inFlight = false
+    private var refreshFlagRaisedAtMs = 0L
 
     init {
         FeedCache.attach(context)
@@ -48,26 +54,40 @@ class FeedViewModel(
             nextPage = 2
             _state.value = FeedUiState(items = cached, isInitialLoading = false)
         }
-        if (cached == null || settings.feed.refreshOnLaunch.value) refresh(silent = cached != null)
+        if (cached == null || settings.feed.refreshOnLaunch.value) refresh(silent = true)
         viewModelScope.launch {
             settings.feedSource.drop(1).collect {
                 // 切换 App 端 / 网页端推荐源后重置列表并按新源加载。
                 nextPage = 1
                 inFlight = false
                 _state.value = FeedUiState(isInitialLoading = true)
-                refresh()
+                refresh(silent = true)
             }
         }
     }
 
+    private fun remainingRefreshHoldMs(): Long {
+        if (!_state.value.isRefreshing) return 0L
+        val elapsed = currentTimeMillis() - refreshFlagRaisedAtMs
+        return (MinRefreshIndicatorMillis - elapsed).coerceAtLeast(0L)
+    }
+
     /** [silent] 为真时不显示下拉刷新头：启动时在缓存内容底下悄悄拉新。 */
     fun refresh(silent: Boolean = false) {
+        if (!silent) {
+            // 下拉刷新只认 isRefreshing 的「升起 → 落下」：首次启动静默刷新在路上或列表为空时也必须先升起，
+            // 否则 FullPagePullToRefresh 等不到 true -> false 信号，会永远卡在「刷新中…」不显示「刷新完成」。
+            if (!_state.value.isRefreshing) {
+                refreshFlagRaisedAtMs = currentTimeMillis()
+            }
+            _state.update { it.copy(isInitialLoading = false, isRefreshing = true) }
+        }
         if (inFlight) return
         inFlight = true
         _state.update {
             it.copy(
-                isInitialLoading = it.items.isEmpty(),
-                isRefreshing = !silent && it.items.isNotEmpty(),
+                isInitialLoading = silent && it.items.isEmpty(),
+                isRefreshing = !silent,
                 error = null,
             )
         }
@@ -75,15 +95,17 @@ class FeedViewModel(
             repository.recommend(1, count = settings.feed.refreshCount.value)
                 .onSuccess { list ->
                     nextPage = 2
+                    val delayMs = remainingRefreshHoldMs()
                     _state.update { current ->
                         val oldItems = current.items
+                        val nextRefreshing = if (delayMs > 0L) current.isRefreshing else false
                         if (oldItems.isEmpty()) {
                             current.copy(
                                 items = list,
                                 refreshInsertedCount = 0,
                                 refreshSerial = current.refreshSerial + 1,
                                 isInitialLoading = false,
-                                isRefreshing = false,
+                                isRefreshing = nextRefreshing,
                                 isEnd = list.isEmpty(),
                             )
                         } else {
@@ -98,21 +120,30 @@ class FeedViewModel(
                                 refreshInsertedCount = fresh.size,
                                 refreshSerial = current.refreshSerial + 1,
                                 isInitialLoading = false,
-                                isRefreshing = false,
+                                isRefreshing = nextRefreshing,
                                 isEnd = false,
                             )
                         }
                     }
                     saveCache()
                     enrichUpProfilesAsync(list)
+                    if (delayMs > 0L) {
+                        delay(delayMs)
+                        _state.update { it.copy(isRefreshing = false) }
+                    }
                 }
                 .onFailure { error ->
+                    val delayMs = remainingRefreshHoldMs()
                     _state.update {
                         it.copy(
                             isInitialLoading = false,
-                            isRefreshing = false,
-                            error = if (silent && it.items.isNotEmpty()) it.error else error.message ?: "推荐加载失败",
+                            isRefreshing = if (delayMs > 0L) it.isRefreshing else false,
+                            error = if (silent && !it.isRefreshing && it.items.isNotEmpty()) it.error else error.message ?: "推荐加载失败",
                         )
+                    }
+                    if (delayMs > 0L) {
+                        delay(delayMs)
+                        _state.update { it.copy(isRefreshing = false) }
                     }
                 }
             inFlight = false
@@ -128,23 +159,45 @@ class FeedViewModel(
             val page = nextPage
             repository.recommend(page)
                 .onSuccess { list ->
+                    val delayMs = remainingRefreshHoldMs()
                     if (list.isEmpty()) {
-                        _state.update { it.copy(isLoadingMore = false, isEnd = true) }
+                        _state.update {
+                            it.copy(
+                                isLoadingMore = false,
+                                isRefreshing = if (delayMs > 0L) it.isRefreshing else false,
+                                isEnd = true,
+                            )
+                        }
                     } else {
                         nextPage = page + 1
                         _state.update {
                             it.copy(
                                 items = (it.items + list).distinctBy { video -> video.bvid },
                                 isLoadingMore = false,
+                                isRefreshing = if (delayMs > 0L) it.isRefreshing else false,
                             )
                         }
                         saveCache()
                         enrichUpProfilesAsync(list)
                     }
+                    if (delayMs > 0L) {
+                        delay(delayMs)
+                        _state.update { it.copy(isRefreshing = false) }
+                    }
                 }
                 .onFailure {
                     // 翻页失败保留已有内容，下次滚动再试。
-                    _state.update { it.copy(isLoadingMore = false) }
+                    val delayMs = remainingRefreshHoldMs()
+                    _state.update {
+                        it.copy(
+                            isLoadingMore = false,
+                            isRefreshing = if (delayMs > 0L) it.isRefreshing else false,
+                        )
+                    }
+                    if (delayMs > 0L) {
+                        delay(delayMs)
+                        _state.update { it.copy(isRefreshing = false) }
+                    }
                 }
             inFlight = false
         }

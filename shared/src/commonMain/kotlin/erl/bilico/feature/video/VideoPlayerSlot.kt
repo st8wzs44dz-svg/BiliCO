@@ -157,7 +157,7 @@ internal fun BoxScope.VideoPlayerSlot(
         speed = speed,
         fullscreen = fullscreen,
         portraitFullscreen = portraitFullscreen,
-        onPlayPause = { if (player.isPlaying) player.pause() else player.play() },
+        onPlayPause = { player.togglePlaybackOrReplay { clock.seekTo(player, 0L) } },
         onSeek = { clock.seekTo(player, it) },
         onToggleFullscreen = { onFullscreenChange(!fullscreen) },
         onFullscreenChange = onFullscreenChange,
@@ -381,6 +381,7 @@ internal fun VideoCollapsedBarSlot(
     bvid: String,
     state: VideoUiState,
     backdrop: Backdrop?,
+    clock: VideoPlaybackClock? = null,
     onCast: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onReportVideo: (() -> Unit)? = null,
@@ -395,7 +396,7 @@ internal fun VideoCollapsedBarSlot(
         onHome = returnHome,
         onPlayPause = {
             val p = player ?: return@CollapsedVideoBar
-            if (p.isPlaying) p.pause() else p.play()
+            p.togglePlaybackOrReplay { clock?.seekTo(p, 0L) }
         },
         onExpand = { slotHeight.floatValue = 0f },
         playbackEndMode = playbackEndMode,

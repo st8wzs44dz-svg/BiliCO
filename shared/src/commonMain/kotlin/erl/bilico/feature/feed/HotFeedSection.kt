@@ -52,6 +52,7 @@ import erl.bilico.ui.components.navBottomPadding
 import erl.bilico.ui.expandOrigin
 import erl.bilico.ui.pageContainerColor
 import erl.bilico.ui.rememberExpandOrigin
+import erl.bilico.platform.currentTimeMillis
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.Text
@@ -59,12 +60,15 @@ import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+private const val HotMinRefreshIndicatorMillis = 120L
 
 data class HotFeedUiState(
     val items: List<FeedVideo> = emptyList(),
@@ -84,18 +88,31 @@ class HotFeedViewModel(
 
     private var nextPage = 1
     private var inFlight = false
+    private var refreshFlagRaisedAtMs = 0L
 
     init {
-        refresh()
+        refresh(silent = true)
     }
 
-    fun refresh() {
+    private fun remainingRefreshHoldMs(): Long {
+        if (!_state.value.isRefreshing) return 0L
+        val elapsed = currentTimeMillis() - refreshFlagRaisedAtMs
+        return (HotMinRefreshIndicatorMillis - elapsed).coerceAtLeast(0L)
+    }
+
+    fun refresh(silent: Boolean = false) {
+        if (!silent) {
+            if (!_state.value.isRefreshing) {
+                refreshFlagRaisedAtMs = currentTimeMillis()
+            }
+            _state.update { it.copy(isInitialLoading = false, isRefreshing = true) }
+        }
         if (inFlight) return
         inFlight = true
         _state.update {
             it.copy(
-                isInitialLoading = it.items.isEmpty(),
-                isRefreshing = it.items.isNotEmpty(),
+                isInitialLoading = silent && it.items.isEmpty(),
+                isRefreshing = !silent,
                 error = null,
             )
         }
@@ -103,22 +120,32 @@ class HotFeedViewModel(
             repository.popular(page = 1)
                 .onSuccess { (list, noMore) ->
                     nextPage = 2
+                    val delayMs = remainingRefreshHoldMs()
                     _state.update {
                         it.copy(
                             items = list,
                             isInitialLoading = false,
-                            isRefreshing = false,
+                            isRefreshing = if (delayMs > 0L) it.isRefreshing else false,
                             isEnd = noMore || list.isEmpty(),
                         )
                     }
+                    if (delayMs > 0L) {
+                        delay(delayMs)
+                        _state.update { it.copy(isRefreshing = false) }
+                    }
                 }
                 .onFailure { error ->
+                    val delayMs = remainingRefreshHoldMs()
                     _state.update {
                         it.copy(
                             isInitialLoading = false,
-                            isRefreshing = false,
+                            isRefreshing = if (delayMs > 0L) it.isRefreshing else false,
                             error = error.message ?: "热门列表加载失败",
                         )
+                    }
+                    if (delayMs > 0L) {
+                        delay(delayMs)
+                        _state.update { it.copy(isRefreshing = false) }
                     }
                 }
             inFlight = false
@@ -134,16 +161,32 @@ class HotFeedViewModel(
             repository.popular(page = nextPage)
                 .onSuccess { (list, noMore) ->
                     nextPage++
+                    val delayMs = remainingRefreshHoldMs()
                     _state.update { current ->
                         current.copy(
                             items = (current.items + list).distinctBy { it.bvid },
                             isLoadingMore = false,
+                            isRefreshing = if (delayMs > 0L) current.isRefreshing else false,
                             isEnd = noMore || list.isEmpty(),
                         )
                     }
+                    if (delayMs > 0L) {
+                        delay(delayMs)
+                        _state.update { it.copy(isRefreshing = false) }
+                    }
                 }
                 .onFailure {
-                    _state.update { it.copy(isLoadingMore = false) }
+                    val delayMs = remainingRefreshHoldMs()
+                    _state.update {
+                        it.copy(
+                            isLoadingMore = false,
+                            isRefreshing = if (delayMs > 0L) it.isRefreshing else false,
+                        )
+                    }
+                    if (delayMs > 0L) {
+                        delay(delayMs)
+                        _state.update { it.copy(isRefreshing = false) }
+                    }
                 }
             inFlight = false
         }
