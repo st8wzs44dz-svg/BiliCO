@@ -23,6 +23,7 @@ import erl.bilico.data.settings.SettingsKeys.KEY_AUTO_PLAY_NEXT
 import erl.bilico.data.settings.SettingsKeys.KEY_AUTO_ROTATE_MODE
 import erl.bilico.data.settings.SettingsKeys.KEY_BACKGROUND_PLAY
 import erl.bilico.data.settings.SettingsKeys.KEY_CDN
+import erl.bilico.data.settings.SettingsKeys.KEY_LINE_SWITCH_HINT
 import erl.bilico.data.settings.SettingsKeys.KEY_DANMAKU_AREA
 import erl.bilico.data.settings.SettingsKeys.KEY_DANMAKU_ENABLED
 import erl.bilico.data.settings.SettingsKeys.KEY_DANMAKU_FONT
@@ -54,6 +55,7 @@ import erl.bilico.data.settings.SettingsKeys.KEY_ME_LANDSCAPE_SECTIONS
 import erl.bilico.data.settings.SettingsKeys.KEY_PLAYBACK_END_MODE
 import erl.bilico.data.settings.SettingsKeys.KEY_PLAYER_CONIC_LIGHT
 import erl.bilico.data.settings.SettingsKeys.KEY_PREDICTIVE_BACK_FOLLOW
+import erl.bilico.data.settings.SettingsKeys.KEY_PREDICTIVE_BACK_BACKDROP_STYLE
 import erl.bilico.data.settings.SettingsKeys.KEY_QUALITY
 import erl.bilico.data.settings.SettingsKeys.KEY_RETURN_BOUNCE
 import erl.bilico.data.settings.SettingsKeys.KEY_SEARCH_HISTORY
@@ -116,7 +118,7 @@ class SettingsRepository(
 
     /** 未进入视频或非全屏状态下是否允许应用横屏显示。 */
     private val _allowLandscape = MutableStateFlow(
-        KeyValueStore(context, "bilico").getBoolean(KEY_ALLOW_LANDSCAPE.name, true),
+        KeyValueStore(context, "bilico").getBoolean(KEY_ALLOW_LANDSCAPE.name, false),
     )
     val allowLandscape: StateFlow<Boolean> = _allowLandscape.asStateFlow()
 
@@ -157,6 +159,10 @@ class SettingsRepository(
 
     private val _cdnOption = MutableStateFlow(CdnOption.Auto.id)
     val cdnOption: StateFlow<String> = _cdnOption.asStateFlow()
+
+    /** 播放卡顿时是否提示切换线路；直播按此开关自动换线，视频在右下角询问。 */
+    private val _lineSwitchHint = MutableStateFlow(true)
+    val lineSwitchHint: StateFlow<Boolean> = _lineSwitchHint.asStateFlow()
 
     /** 首页推荐流来源：0 App 端推荐，1 网页端推荐。 */
     // 同步读出：推荐页启动就按它取缓存，异步 restore 晚到再改值会把刚摆出的缓存清掉重拉。
@@ -230,6 +236,9 @@ class SettingsRepository(
     /** 详情页预测性返回时是否跟随手指偏移，并顺着甩出方向回缩。 */
     private val _predictiveBackFollow = MutableStateFlow(true)
     val predictiveBackFollow: StateFlow<Boolean> = _predictiveBackFollow.asStateFlow()
+
+    private val _predictiveBackBackdropStyle = MutableStateFlow(PredictiveBackBackdropStyle.BLUR)
+    val predictiveBackBackdropStyle: StateFlow<PredictiveBackBackdropStyle> = _predictiveBackBackdropStyle.asStateFlow()
 
     /** 长按倍速的倍数，按百分比存：200 = 2x。 */
     private val _longPressSpeed = MutableStateFlow(DEFAULT_LONG_PRESS_SPEED)
@@ -315,7 +324,7 @@ class SettingsRepository(
         scope.launch {
             val prefs = context.biliDataStore.data.first()
             _darkMode.value = prefs[KEY_DARK_MODE] ?: 0
-            val allowLandscapeValue = prefs[KEY_ALLOW_LANDSCAPE] ?: true
+            val allowLandscapeValue = prefs[KEY_ALLOW_LANDSCAPE] ?: false
             val landscapeAutoFsValue = prefs[KEY_LANDSCAPE_AUTO_FULLSCREEN] ?: false
             val foldableModeValue = prefs[KEY_FOLDABLE_MODE] ?: false
             _allowLandscape.value = allowLandscapeValue
@@ -330,6 +339,7 @@ class SettingsRepository(
             _meIconColorMode.value = (prefs[KEY_ME_ICON_COLOR_MODE] ?: 0).coerceIn(0, 2)
             _defaultQuality.value = DefaultQuality.fromId(prefs[KEY_QUALITY] ?: DefaultQuality.P1080.id).id
             _cdnOption.value = CdnOption.fromId(prefs[KEY_CDN]).id
+            _lineSwitchHint.value = prefs[KEY_LINE_SWITCH_HINT] ?: true
             _feedSource.value = (prefs[KEY_FEED_SOURCE] ?: 0).coerceIn(0, 1)
             _searchHistory.value = prefs[KEY_SEARCH_HISTORY]
                 ?.split('\u0001')
@@ -370,6 +380,9 @@ class SettingsRepository(
             _gestureHaptic.value = prefs[KEY_GESTURE_HAPTIC] ?: true
             _returnBounce.value = prefs[KEY_RETURN_BOUNCE] ?: true
             _predictiveBackFollow.value = prefs[KEY_PREDICTIVE_BACK_FOLLOW] ?: true
+            _predictiveBackBackdropStyle.value = PredictiveBackBackdropStyle.fromId(
+                prefs[KEY_PREDICTIVE_BACK_BACKDROP_STYLE] ?: PredictiveBackBackdropStyle.BLUR.id,
+            )
             _longPressSpeed.value = (prefs[KEY_LONG_PRESS_SPEED] ?: DEFAULT_LONG_PRESS_SPEED)
                 .coerceIn(125, 400)
             val adjustable = prefs[KEY_ADJUSTABLE_LONG_PRESS_SPEED] ?: false
@@ -546,6 +559,11 @@ class SettingsRepository(
     fun setPredictiveBackFollow(enabled: Boolean) {
         _predictiveBackFollow.value = enabled
         scope.launch { context.biliDataStore.edit { it[KEY_PREDICTIVE_BACK_FOLLOW] = enabled } }
+    }
+
+    fun setPredictiveBackBackdropStyle(style: PredictiveBackBackdropStyle) {
+        _predictiveBackBackdropStyle.value = style
+        scope.launch { context.biliDataStore.edit { it[KEY_PREDICTIVE_BACK_BACKDROP_STYLE] = style.id } }
     }
 
     fun setInAppBackgroundPlay(enabled: Boolean) {
@@ -791,6 +809,11 @@ class SettingsRepository(
         val value = CdnOption.fromId(id).id
         _cdnOption.value = value
         scope.launch { context.biliDataStore.edit { it[KEY_CDN] = value } }
+    }
+
+    fun setLineSwitchHint(enabled: Boolean) {
+        _lineSwitchHint.value = enabled
+        scope.launch { context.biliDataStore.edit { it[KEY_LINE_SWITCH_HINT] = enabled } }
     }
 
     fun setFeedSource(mode: Int) {

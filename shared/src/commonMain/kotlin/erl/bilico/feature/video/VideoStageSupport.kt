@@ -45,7 +45,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import erl.bilico.platform.PlatformContext
 import erl.bilico.platform.PlatformOrientation
+import erl.bilico.platform.UnspecifiedExitBehavior
 import erl.bilico.platform.currentWindowLandscapeOrientation
+import erl.bilico.platform.platformRotatesFullscreenInPlace
+import erl.bilico.platform.predictUnspecifiedExitBehavior
 import erl.bilico.platform.setScreenOrientation
 import erl.bilico.platform.useEdgeSwipeBackOverlay
 import erl.bilico.platform.useNativeFullscreenRotation
@@ -171,7 +174,9 @@ internal fun StageScreenLockOrientationEffect(
             }
             else -> Unit
         }
-        setScreenOrientation(context, lockedOrientation)
+        if (!platformRotatesFullscreenInPlace) {
+            setScreenOrientation(context, lockedOrientation)
+        }
     }
 }
 
@@ -191,6 +196,31 @@ internal fun LandscapeFlipEffect(
 ) {
     LaunchedEffect(landscapeSide, fullscreen, windowLandscape, portraitStage, surfaceViewPlayer, screenLocked) {
         if (screenLocked) {
+            reorient.snapTo(0f)
+            return@LaunchedEffect
+        }
+        if (platformRotatesFullscreenInPlace) {
+            // 竖屏窗口内原地旋转：把机身翻到另一侧时，画面跟着原路转 180°，不改窗口方向。
+            if (portraitStage || !fullscreen || landscapeSide == 0 || progress.value < 0.999f) {
+                reorient.snapTo(0f)
+                return@LaunchedEffect
+            }
+            val target = sideToDegrees(landscapeSide)
+            val delta = target - angle.value
+            if (delta == 0f) {
+                reorient.snapTo(0f)
+                return@LaunchedEffect
+            }
+            try {
+                reorient.animateTo(
+                    delta,
+                    tween(COLOROS_VIDEO_ROTATE_DURATION_MS, easing = ColorOSMoveEase),
+                )
+            } catch (e: CancellationException) {
+                reorient.snapTo(0f)
+                throw e
+            }
+            angle.snapTo(target)
             reorient.snapTo(0f)
             return@LaunchedEffect
         }
@@ -238,13 +268,16 @@ internal fun StageOrientationTransitionEffect(
     portraitStage: Boolean,
     screenLocked: Boolean,
     allowLandscape: Boolean,
+    orientationSensorActive: Boolean,
     progress: Animatable<Float, AnimationVector1D>,
     angle: Animatable<Float, AnimationVector1D>,
     frameHolder: StageFrameHolder,
     context: PlatformContext,
     windowLandscape: () -> Boolean,
+    landscapeSide: () -> Int,
     sideDegrees: () -> Float,
     surfaceViewPlayer: () -> Boolean,
+    onHoldSplitForPortraitChange: (Boolean) -> Unit,
     onSystemBarsVisible: (Boolean) -> Unit,
     onSyncStatusBar: () -> Unit,
 ) {
@@ -255,6 +288,7 @@ internal fun StageOrientationTransitionEffect(
     }
     val stagePortrait = fullscreen && portraitStage
     LaunchedEffect(fullscreen, stagePortrait, screenLocked, allowLandscape, context) {
+        if (fullscreen) onHoldSplitForPortraitChange(true)
         if (fullscreen && screenLocked) return@LaunchedEffect
         if (useNativeFullscreenRotation && (!fullscreen || !stagePortrait)) {
             if (fullscreen) {
@@ -266,6 +300,7 @@ internal fun StageOrientationTransitionEffect(
                 onSystemBarsVisible(false)
                 setScreenOrientation(context, targetOrientation)
             } else {
+                onHoldSplitForPortraitChange(false)
                 angle.snapTo(0f)
                 progress.snapTo(0f)
                 setScreenOrientation(context, nonFullscreenOrientation)
@@ -309,7 +344,9 @@ internal fun StageOrientationTransitionEffect(
                     1f,
                     tween(COLOROS_VIDEO_ROTATE_DURATION_MS, easing = ColorOSMoveEase),
                 )
-                setScreenOrientation(context, degreesToLandscapeOrientation(angle.value))
+                if (!platformRotatesFullscreenInPlace) {
+                    setScreenOrientation(context, degreesToLandscapeOrientation(angle.value))
+                }
             } else {
                 val activeOrientation = currentWindowLandscapeOrientation(context)
                     ?: degreesToLandscapeOrientation(angle.value)
@@ -320,15 +357,38 @@ internal fun StageOrientationTransitionEffect(
         } else {
             if (windowLandscape()) {
                 angle.snapTo(if (portraitStage) 0f else angle.value)
-                progress.snapTo(if (allowLandscape) 0f else 1f)
-                setScreenOrientation(context, nonFullscreenOrientation)
-                if (!allowLandscape) {
-                    withTimeoutOrNull(ORIENTATION_SETTLE_TIMEOUT_MS) {
-                        snapshotFlow { windowLandscape() }.first { !it }
+                val exitBehavior = if (!allowLandscape) {
+                    UnspecifiedExitBehavior.RETURN_TO_PORTRAIT
+                } else {
+                    predictUnspecifiedExitBehavior(context, landscapeSide(), orientationSensorActive)
+                }
+                if (exitBehavior == UnspecifiedExitBehavior.STAY_LANDSCAPE) {
+                    progress.snapTo(0f)
+                    setScreenOrientation(context, nonFullscreenOrientation)
+                    onHoldSplitForPortraitChange(false)
+                } else {
+                    // C1, C4: 允许非视频横屏时，退出全屏若会切回竖屏，必须等窗口落定竖屏后再从 1f 播回半屏。
+                    progress.snapTo(1f)
+                    setScreenOrientation(context, nonFullscreenOrientation)
+                    val waitMs = if (exitBehavior == UnspecifiedExitBehavior.RETURN_TO_PORTRAIT) {
+                        ORIENTATION_SETTLE_TIMEOUT_MS
+                    } else {
+                        LANDSCAPE_EXIT_SETTLE_CHECK_MS
                     }
-                    repeat(2) { withFrameNanos { } }
+                    val settledPortrait = withTimeoutOrNull(waitMs) {
+                        snapshotFlow { windowLandscape() }.first { !it }
+                        true
+                    } ?: false
+                    if (settledPortrait) {
+                        onHoldSplitForPortraitChange(false)
+                        repeat(2) { withFrameNanos { } }
+                    } else {
+                        progress.snapTo(0f)
+                        onHoldSplitForPortraitChange(false)
+                    }
                 }
             } else {
+                onHoldSplitForPortraitChange(false)
                 if (portraitStage) angle.snapTo(0f)
                 setScreenOrientation(context, nonFullscreenOrientation)
             }

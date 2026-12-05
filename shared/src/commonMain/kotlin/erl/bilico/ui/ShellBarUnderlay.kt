@@ -1,42 +1,57 @@
 package erl.bilico.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import erl.bilico.data.settings.HomeTabType
 import erl.bilico.feature.dynamic.DynamicFilters
 import erl.bilico.feature.dynamic.DynamicScrollStates
 import erl.bilico.feature.feed.FeedScrollStates
-import erl.bilico.platform.rememberHorizontalSafePadding
+import erl.bilico.ui.components.BiliSegmentTabRow
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
-import io.github.suqi8.coui.kmp.basic.TabRowWithContour
+import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
+import io.github.suqi8.coui.kmp.basic.LocalScrollToTopController
+import io.github.suqi8.coui.kmp.basic.TabRowDefaults
+import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBar
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
+import kotlin.math.roundToInt
 
+/**
+ * 首页常驻顶栏材质：有分段胶囊的页签（推荐、动态）共用一块连续的 [TwoRowTopAppBar] 玻璃，
+ * 切换时整条栏随 `collapsed` 平滑上下滚动到目标页的位置，第二行内的胶囊通过 [Crossfade]
+ * 淡出淡入交换；切到「我的」等无标签页时立即卸载双行顶栏，退回单行 [AppBarSurface]，零残留。
+ * 页面自己录了 `layerBackdrop`，所以材质一律 `platformRenderer = false`。
+ */
 @Composable
 internal fun MainBarUnderlay(
     tab: Int,
@@ -58,100 +73,171 @@ internal fun MainBarUnderlay(
     panelCovering: Boolean,
     bounds: TopBarBounds,
     modifier: Modifier = Modifier,
+    /** 列表滚动像素所在的密度；本组件通常挂在钉住密度里，需要页面密度来换算渐显距离。 */
+    scrollDensity: Density = LocalDensity.current,
 ) {
     val density = LocalDensity.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val pageBarHeight = statusBarTop + TitleRowHeight
     val titleHeightPx = with(density) { TitleRowHeight.toPx() }
+    val contentGap = AppBarBlurOverlayDefaults.ExtraHeight + 4.dp
     val doubleTap = Modifier.pointerInput(onDoubleTap) {
         detectTapGestures(onDoubleTap = { onDoubleTap() })
     }
-    val feedWeight = animateFloatAsState(if (tab == 0) 1f else 0f, tween(MainTabFadeMillis), label = "mainBarFeedWeight")
-    val dynamicWeight = animateFloatAsState(if (tab == 1) 1f else 0f, tween(MainTabFadeMillis), label = "mainBarDynamicWeight")
-    val meWeight = animateFloatAsState(if (tab == 2) 1f else 0f, tween(MainTabFadeMillis), label = "mainBarMeWeight")
+
+    val feedWeight by animateFloatAsState(if (tab == 0) 1f else 0f, tween(MainTabFadeMillis), label = "mainBarFeedWeight")
+    val dynamicWeight by animateFloatAsState(if (tab == 1) 1f else 0f, tween(MainTabFadeMillis), label = "mainBarDynamicWeight")
+
+    val feedHasTabs = feedTabs.size > 1
+    val feedNeedsTwoRow = feedHasTabs
+    val dynamicNeedsTwoRow = loggedIn
+    val activeHasSegmentRow = (tab == 0 && feedNeedsTwoRow) || (tab == 1 && dynamicNeedsTwoRow)
+
+    // 从无标签页（如「我的」）切回有标签页时，胶囊随页面内容一起柔和淡入；
+    // 切往无标签页时立即卸载，不留任何淡出拖尾。
+    var wasSegmentActive by remember { mutableStateOf(activeHasSegmentRow) }
+    val segmentEnterAlpha = remember { Animatable(if (activeHasSegmentRow) 1f else 0f) }
+    LaunchedEffect(activeHasSegmentRow) {
+        if (activeHasSegmentRow) {
+            if (!wasSegmentActive) {
+                segmentEnterAlpha.snapTo(0f)
+                segmentEnterAlpha.animateTo(1f, tween(MainTabFadeMillis))
+            } else {
+                segmentEnterAlpha.snapTo(1f)
+            }
+        } else {
+            segmentEnterAlpha.snapTo(0f)
+        }
+        wasSegmentActive = activeHasSegmentRow
+    }
+
+    val feedAlpha: () -> Float = {
+        twoRowPagerScrollAlpha(
+            pagerState = feedPager,
+            pageCount = feedTabs.size,
+            density = scrollDensity,
+            contentGap = contentGap,
+        ) { idx ->
+            feedTabs.getOrNull(idx)?.let { feedScrollStates.stateFor(it).topBarScrollPx() } ?: 0f
+        }
+    }
+    val dynamicAlpha: () -> Float = {
+        twoRowPagerScrollAlpha(
+            pagerState = dynamicPager,
+            pageCount = DynamicFilters.size,
+            density = scrollDensity,
+            contentGap = contentGap,
+        ) { idx ->
+            DynamicFilters.getOrNull(idx)?.first?.let(dynamicScrollStates::scrollPxFor) ?: 0f
+        }
+    }
+    val meAlpha: () -> Float = {
+        AppBarBlurOverlayDefaults.scrollAlpha(meListState.topBarScrollPx(), scrollDensity)
+    }
+    // 只有一个分类时没有第二行，单行顶栏直接跟那一个列表的滚动走。
+    val singleFeedAlpha: () -> Float = {
+        val scrolled = feedTabs.firstOrNull()?.let { feedScrollStates.stateFor(it).topBarScrollPx() } ?: 0f
+        AppBarBlurOverlayDefaults.scrollAlpha(scrolled, scrollDensity)
+    }
+
+    val twoRowScrollFraction: () -> Float = {
+        val fW = if (feedNeedsTwoRow) feedWeight else 0f
+        val dW = if (dynamicNeedsTwoRow) dynamicWeight else 0f
+        val sum = fW + dW
+        if (sum > 0.001f) {
+            ((fW * feedAlpha() + dW * dynamicAlpha()) / sum).coerceIn(0f, 1f)
+        } else {
+            when (tab) {
+                0 -> feedAlpha()
+                1 -> dynamicAlpha()
+                else -> 0f
+            }
+        }
+    }
 
     Box(modifier) {
-        AppBarSurface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .offset { IntOffset(0, 0) }
-                .then(if (panelCovering) Modifier else Modifier.reportTopBarBottom(bounds)),
-            containerColor = pageContainerColor(),
-            scrollFraction = {
-                val feedAlpha = pagerTopBarScrollAlpha(feedPager, feedTabs.size, density) { idx ->
-                    feedTabs.getOrNull(idx)?.let { feedScrollStates.stateFor(it).topBarScrollPx() } ?: 0f
-                }
-                val dynamicAlpha = if (!loggedIn) 0f else {
-                    pagerTopBarScrollAlpha(dynamicPager, DynamicFilters.size, density) { idx ->
-                        DynamicFilters.getOrNull(idx)?.first?.let(dynamicScrollStates::scrollPxFor) ?: 0f
-                    }
-                }
-                val meAlpha = AppBarBlurOverlayDefaults.scrollAlpha(meListState.topBarScrollPx(), density)
-                (feedWeight.value * feedAlpha +
-                    dynamicWeight.value * dynamicAlpha +
-                    meWeight.value * meAlpha).coerceIn(0f, 1f)
-            },
-        ) {
-            Box(
-                Modifier
+        if (!activeHasSegmentRow) {
+            AppBarSurface(
+                modifier = Modifier
                     .fillMaxWidth()
-                    .height(pageBarHeight)
-                    .then(doubleTap),
-            )
-        }
-
-        val capsuleLabels = when (tab) {
-            0 -> feedTabLabels
-            1 -> DynamicFilters.map { it.second }
-            else -> null
-        }
-        if (capsuleLabels != null) {
-            AnimatedVisibility(
-                visible = !searchExpanded || tab != 0,
-                enter = fadeIn(animationSpec = tween(200)),
-                exit = fadeOut(animationSpec = tween(150)),
+                    .then(if (panelCovering) Modifier else Modifier.reportTopBarBottom(bounds)),
+                containerColor = pageContainerColor(),
+                scrollFraction = {
+                    when (tab) {
+                        0 -> singleFeedAlpha()
+                        1 -> 0f
+                        else -> meAlpha()
+                    }
+                },
+                // 页面自己录了 layerBackdrop，系统窗口材质会把自身输出采样回去。
+                platformRenderer = false,
             ) {
-                Column(
+                Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = statusBarTop)
-                        .then(if (panelCovering) Modifier.clearAndSetSemantics {} else Modifier),
-                ) {
-                    Spacer(Modifier.height(TitleRowHeight))
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp)
-                            .graphicsLayer { translationY = -collapsed() * titleHeightPx },
-                        contentAlignment = Alignment.TopCenter,
-                    ) {
-                        val barDensity = LocalDensity.current.density
-                        val pageDensity = barDensity
-                        val safePad = rememberHorizontalSafePadding()
-                        val layoutDir = LocalLayoutDirection.current
-                        val baseMargin = CapsuleSideMargin * (pageDensity / barDensity)
-                        // 高光块跟着翻页的落点走：拖动越过翻页阈值、或者松手后的惯性还没停，
-                        // 它就开始滑，不等停稳后回写选中态。点标签时 pager 的动画目标也会立刻更新。
-                        val selectedTabIndex = if (tab == 0) feedPager.targetPage else dynamicPager.targetPage
-                        TabRowWithContour(
-                            tabs = capsuleLabels,
-                            selectedTabIndex = selectedTabIndex.coerceIn(0, capsuleLabels.lastIndex),
-                            onTabSelected = if (tab == 0) onSegment else onDynamicFilter,
-                            onTabReselected = when (tab) {
-                                0 -> { _: Int -> onFeedReselect() }
-                                1 -> { _: Int -> onDynamicReselect() }
-                                else -> null
-                            },
-                            commitOnRelease = true,
-                            backdrop = LocalBackdrop.current,
-                            modifier = Modifier
+                        .height(pageBarHeight)
+                        .then(doubleTap),
+                )
+            }
+        } else {
+            CompositionLocalProvider(
+                LocalEdgeToEdge provides true,
+                LocalScrollToTopController provides null,
+            ) {
+                TwoRowTopAppBar(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .offset { IntOffset(0, -(collapsed() * titleHeightPx).roundToInt()) }
+                        .then(if (panelCovering) Modifier.clearAndSetSemantics {} else Modifier)
+                        .then(if (panelCovering) Modifier else Modifier.reportTopBarBottom(bounds)),
+                    firstRowHeight = TitleRowHeight,
+                    secondRowHeight = TabRowDefaults.TabRowWithContourHeight,
+                    containerColor = pageContainerColor(),
+                    backdrop = LocalBackdrop.current,
+                    scrollFraction = twoRowScrollFraction,
+                    platformRenderer = false,
+                    secondRow = {
+                        Box(
+                            Modifier
                                 .fillMaxWidth()
-                                .padding(
-                                    start = baseMargin + safePad.calculateLeftPadding(layoutDir),
-                                    end = baseMargin + safePad.calculateRightPadding(layoutDir),
-                                ),
-                        )
-                    }
+                                .graphicsLayer { alpha = segmentEnterAlpha.value },
+                        ) {
+                            AnimatedVisibility(
+                                visible = !searchExpanded,
+                                enter = fadeIn(animationSpec = tween(200)),
+                                exit = fadeOut(animationSpec = tween(150)),
+                            ) {
+                                Crossfade(
+                                    targetState = tab,
+                                    animationSpec = tween(MainTabFadeMillis),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = "mainSegmentCrossfade",
+                                ) { segTab ->
+                                    when {
+                                        segTab == 0 && feedNeedsTwoRow -> BiliSegmentTabRow(
+                                            tabs = feedTabLabels,
+                                            selectedTabIndex = feedPager.targetPage
+                                                .coerceIn(0, (feedTabLabels.size - 1).coerceAtLeast(0)),
+                                            onTabSelected = onSegment,
+                                            onTabReselected = { _: Int -> onFeedReselect() },
+                                            backdrop = LocalBackdrop.current,
+                                        )
+
+                                        segTab == 1 && dynamicNeedsTwoRow -> BiliSegmentTabRow(
+                                            tabs = DynamicFilters.map { it.second },
+                                            selectedTabIndex = dynamicPager.targetPage
+                                                .coerceIn(0, (DynamicFilters.size - 1).coerceAtLeast(0)),
+                                            onTabSelected = onDynamicFilter,
+                                            onTabReselected = { _: Int -> onDynamicReselect() },
+                                            backdrop = LocalBackdrop.current,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ) {
+                    Box(Modifier.fillMaxSize().then(doubleTap))
                 }
             }
         }

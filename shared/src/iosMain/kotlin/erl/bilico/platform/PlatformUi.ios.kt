@@ -53,7 +53,7 @@ internal fun findKeyWindow(): UIWindow? {
         ?: windows.firstOrNull() as? UIWindow
 }
 
-private fun topViewController(): UIViewController? {
+internal fun topViewController(): UIViewController? {
     var top = findKeyWindow()?.rootViewController ?: return null
     while (true) {
         val presented = top.presentedViewController ?: break
@@ -137,7 +137,10 @@ actual fun generateQrCodeBitmap(content: String, sizePx: Int): ImageBitmap? {
     }
 }
 
-actual val useNativeFullscreenRotation: Boolean = true
+// iOS 没有可供应用自绘的系统级无缝转屏动画，全屏改为保持竖屏窗口、原地旋转播放画面。
+actual val platformRotatesFullscreenInPlace: Boolean = true
+
+actual val useNativeFullscreenRotation: Boolean = !platformRotatesFullscreenInPlace
 
 private fun postNotification(name: String, key: String, value: NSNumber) {
     val post = {
@@ -161,6 +164,17 @@ actual fun setScreenOrientation(context: PlatformContext, orientation: PlatformO
     }
     postNotification("BiliCoOrientationChanged", "mask", NSNumber(unsignedLong = mask))
 }
+
+internal actual fun predictUnspecifiedExitBehavior(
+    context: PlatformContext,
+    deviceSide: Int,
+    sensorActive: Boolean,
+): UnspecifiedExitBehavior =
+    if (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+        UnspecifiedExitBehavior.STAY_LANDSCAPE
+    } else {
+        UnspecifiedExitBehavior.RETURN_TO_PORTRAIT
+    }
 
 actual fun currentWindowLandscapeOrientation(context: PlatformContext): PlatformOrientation? {
     val scenes = UIApplication.sharedApplication.connectedScenes.filterIsInstance<UIWindowScene>()
@@ -211,12 +225,12 @@ actual fun rememberPlatformSystemBarsApplier(context: PlatformContext): CouiSyst
 
 actual fun currentAppVersionCode(context: PlatformContext): Long {
     val raw = NSBundle.mainBundle.infoDictionary?.get("CFBundleVersion") as? String
-    return raw?.toLongOrNull() ?: 142L
+    return raw?.toLongOrNull() ?: 143L
 }
 
 actual fun currentAppVersionName(context: PlatformContext): String {
     val raw = NSBundle.mainBundle.infoDictionary?.get("CFBundleShortVersionString") as? String
-    return raw?.ifBlank { null } ?: "0.4.4-pre"
+    return raw?.ifBlank { null } ?: "0.4.5-pre"
 }
 
 private val ChipTabCausticDark = Color(0x33FFFFFF)

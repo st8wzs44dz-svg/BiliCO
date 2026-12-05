@@ -1,18 +1,19 @@
 package erl.bilico.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.rememberScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -24,16 +25,15 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
@@ -50,18 +50,24 @@ import erl.bilico.ui.pageContainerColor
 import erl.bilico.ui.pinnedHeight
 import erl.bilico.ui.rememberGridTopBarScrollBehavior
 import erl.bilico.ui.rememberListTopBarScrollBehavior
+import erl.bilico.ui.twoRowBarContentTop
+import erl.bilico.ui.twoRowPagerScrollAlpha
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.LocalPlatformAppBarMaterialEnabled
-import io.github.suqi8.coui.kmp.basic.ScrollBehavior
 import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
+import io.github.suqi8.coui.kmp.basic.TabRowDefaults
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
+import io.github.suqi8.coui.kmp.basic.TwoRowSegmentTopAppBar
+import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBar
+import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
+import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 
 /**
@@ -109,25 +115,29 @@ fun SecondaryPage(
                 .layerBackdropIf(BlurEffectsEnabled, backdrop)
                 .background(pageColor)
         ) {
-            val list: @Composable () -> Unit = {
-                val horizontalPadding = rememberSingleColumnHorizontalPadding()
-                val direction = LocalLayoutDirection.current
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .nestedScroll(scrollBehavior.nestedScrollConnection)
-                        .scrollEndHaptic(),
-                    contentPadding = PaddingValues(
-                        start = horizontalPadding.calculateLeftPadding(direction),
-                        top = contentTop,
-                        end = horizontalPadding.calculateRightPadding(direction),
-                        bottom = contentBottomPadding ?: defaultBottomPadding,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    content = content,
-                )
-            }
+            val list: @Composable (userScrollEnabled: Boolean, useDefaultOverscroll: Boolean) -> Unit =
+                { userScrollEnabled, useDefaultOverscroll ->
+                    val horizontalPadding = rememberSingleColumnHorizontalPadding()
+                    val direction = LocalLayoutDirection.current
+                    val defaultOverscroll = if (useDefaultOverscroll) rememberOverscrollEffect() else null
+                    LazyColumn(
+                        state = listState,
+                        userScrollEnabled = userScrollEnabled,
+                        overscrollEffect = defaultOverscroll,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(scrollBehavior.nestedScrollConnection)
+                            .scrollEndHaptic(),
+                        contentPadding = PaddingValues(
+                            start = horizontalPadding.calculateLeftPadding(direction),
+                            top = contentTop,
+                            end = horizontalPadding.calculateRightPadding(direction),
+                            bottom = contentBottomPadding ?: defaultBottomPadding,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        content = content,
+                    )
+                }
             if (onRefresh != null) {
                 FullPagePullToRefresh(
                     isRefreshing = refreshing == true,
@@ -137,10 +147,15 @@ fun SecondaryPage(
                     colors = fullPagePullToRefreshColors(backgroundColor = pageColor),
                     refreshTexts = FullPageRefreshTexts,
                     completeHoldDurationMillis = FullPageRefreshHoldMillis,
-                    content = list,
+                    content = { list(true, true) },
                 )
             } else {
-                list()
+                ShortListOverscrollHost(
+                    listState = listState,
+                    modifier = Modifier.fillMaxSize(),
+                ) { listScrollEnabled ->
+                    list(listScrollEnabled, false)
+                }
             }
         }
 
@@ -173,7 +188,30 @@ fun SecondaryPage(
     }
 }
 
-/** [SecondaryPage] 的双列版本：番剧、图集这类以封面为主的列表用它。 */
+@Composable
+fun ShortListOverscrollHost(
+    listState: LazyListState,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable (listScrollEnabled: Boolean) -> Unit,
+) {
+    val fallbackScrollState = rememberScrollableState { 0f }
+    val fitsInViewport by remember(listState, enabled) {
+        derivedStateOf { enabled && !listState.canScrollForward && !listState.canScrollBackward }
+    }
+    Box(
+        modifier = modifier
+            .overScrollVertical(nestedScrollToParent = false)
+            .scrollable(
+                state = fallbackScrollState,
+                orientation = Orientation.Vertical,
+                enabled = fitsInViewport,
+                overscrollEffect = null,
+            ),
+    ) {
+        content(!fitsInViewport)
+    }
+}
 @Composable
 fun SecondaryGridPage(
     title: String,
@@ -238,33 +276,43 @@ fun SecondaryGridPage(
 }
 
 /**
- * [SecondaryPage] 的横向分页版本：顶栏与一行标签钉住，内容按页左右滑动。
+ * [SecondaryPage] 的横向分页版本，顶栏对齐 ColorOS 17「与电脑互联」双行分段样式：
+ * 标题行（52dp）与 40dp 通栏胶囊共用同一块连续玻璃，内容按页左右滑动。
  *
- * 标签栏作为 [SmallTopAppBar] 的 bottomContent 挂接在顶栏毛玻璃内部，整体通透连续，
- * 避免中途出现突兀不透明色块；列表内容从毛玻璃下方滑过被优雅采样；
- * 首项内容通过动态测量的顶栏高度留出充足间距，绝不被标签栏遮挡。
+ * 顶栏直接走 COUI 的 `TwoRowSegmentTopAppBar`；需要自定义第一行（例如搜索栏）时，
+ * 传入 [firstRow]，内部改用 `TwoRowTopAppBar` + 同一套标准胶囊。
+ * 页面自己录 `layerBackdrop` 再交给顶栏采样，所以材质一律 `platformRenderer = false`。
  */
 @Composable
 fun SecondaryPagerPage(
     title: String,
     onBack: () -> Unit,
     pagerState: PagerState,
+    tabs: List<String>,
+    onTabSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
     actions: @Composable RowScope.() -> Unit = {},
-    topBar: (@Composable () -> Unit)? = null,
-    scrollBehavior: ScrollBehavior? = null,
-    header: @Composable () -> Unit,
+    firstRow: (@Composable () -> Unit)? = null,
+    onTabReselected: ((Int) -> Unit)? = null,
+    tabContent: (@Composable (index: Int, label: String, selected: Boolean) -> Unit)? = null,
+    contentGap: Dp = 8.dp,
+    scrollPxForPage: (Int) -> Float,
     page: @Composable (index: Int, contentTop: Dp) -> Unit,
 ) {
     val pageColor = pageContainerColor()
     val backdrop = rememberLayerBackdrop()
     val density = LocalDensity.current
-    // 状态栏 + 顶栏标题行 44dp + 标签行约 48dp + 呼吸间距 6dp，避免首帧为 0 导致内容跳动
-    val defaultContentTop = with(density) {
-        val statusPx = WindowInsets.statusBars.getTop(density)
-        statusPx.toDp() + 44.dp + 48.dp + 6.dp
+    val contentTop = twoRowBarContentTop(contentGap)
+    val selectedIndex = pagerState.currentPage.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
+    val scrollFraction: () -> Float = {
+        twoRowPagerScrollAlpha(
+            pagerState = pagerState,
+            pageCount = tabs.size,
+            density = density,
+            contentGap = contentGap,
+            scrollPxForPage = scrollPxForPage,
+        )
     }
-    var measuredContentTop by remember { mutableStateOf(defaultContentTop) }
 
     Box(modifier.fillMaxSize().background(pageColor)) {
         Box(
@@ -279,7 +327,7 @@ fun SecondaryPagerPage(
                 // 不预组合屏外未激活页签，避免未加载页签里的转圈动画常驻唤醒 Choreographer 拖高刷新率。
                 beyondViewportPageCount = 0,
             ) { index ->
-                page(index, measuredContentTop)
+                page(index, contentTop)
             }
         }
 
@@ -288,44 +336,48 @@ fun SecondaryPagerPage(
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
-                if (topBar != null) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .onSizeChanged {
-                                val h = with(density) { it.height.toDp() }
-                                measuredContentTop = h + 6.dp
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth(),
+                ) {
+                    if (firstRow == null) {
+                        TwoRowSegmentTopAppBar(
+                            title = title,
+                            tabs = tabs,
+                            selectedTabIndex = selectedIndex,
+                            onTabSelected = onTabSelected,
+                            modifier = Modifier.fillMaxWidth(),
+                            navigationIcon = { BackIconButton(onClick = onBack) },
+                            actions = actions,
+                            containerColor = pageColor,
+                            backdrop = if (BlurEffectsEnabled) backdrop else null,
+                            scrollFraction = scrollFraction,
+                            platformRenderer = false,
+                            onTabReselected = onTabReselected,
+                            tabContent = tabContent,
+                        )
+                    } else {
+                        TwoRowTopAppBar(
+                            modifier = Modifier.fillMaxWidth(),
+                            firstRowHeight = TwoRowTopAppBarDefaults.FirstRowHeight,
+                            secondRowHeight = TabRowDefaults.TabRowWithContourHeight,
+                            containerColor = pageColor,
+                            backdrop = if (BlurEffectsEnabled) backdrop else null,
+                            scrollFraction = scrollFraction,
+                            platformRenderer = false,
+                            secondRow = {
+                                BiliSegmentTabRow(
+                                    tabs = tabs,
+                                    selectedTabIndex = selectedIndex,
+                                    onTabSelected = onTabSelected,
+                                    onTabReselected = onTabReselected,
+                                    tabContent = tabContent,
+                                )
                             },
-                    ) {
-                        topBar()
+                            firstRow = firstRow,
+                        )
                     }
-                } else {
-                    SmallTopAppBar(
-                        title = title,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .onSizeChanged {
-                                val h = with(density) { it.height.toDp() }
-                                // 顶栏物理底沿落在 ChipTab 胶囊下方 6dp；首项留出 6dp 使得第一张卡片
-                                // 距离 ChipTab 胶囊底沿正好 12dp，严丝合缝对齐系统便签规范。
-                                measuredContentTop = h + 6.dp
-                            },
-                        color = pageColor,
-                        showDivider = false,
-                        gradientGlass = BlurEffectsEnabled,
-                        scrollBehavior = scrollBehavior,
-                        navigationIcon = { BackIconButton(onClick = onBack) },
-                        actions = actions,
-                        bottomContent = {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 10.dp, bottom = 6.dp),
-                            ) {
-                                header()
-                            }
-                        },
-                    )
                 }
             }
         }

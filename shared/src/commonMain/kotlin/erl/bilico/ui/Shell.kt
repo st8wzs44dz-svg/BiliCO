@@ -77,7 +77,6 @@ import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.LocalPlatformBottomBarMaterialEnabled
 import io.github.suqi8.coui.kmp.basic.LocalTransitionFastGlass
-import io.github.suqi8.coui.kmp.basic.TabRowWithContour
 import io.github.suqi8.coui.kmp.basic.rememberSearchResultsTransitionState
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
@@ -94,12 +93,6 @@ internal val TitleRowHeight = 44.dp
 
 /** 底栏三格：推荐、动态、我的。直播收进推荐页顶部的分段胶囊里。 */
 internal val tabTitles = listOf("推荐", "动态", "我的")
-
-/**
- * 分段胶囊轨道左右各留的边距，和下面卡片列表的 12dp 缩进对齐。
- * 列表跟着系统密度走，顶栏钉在 360dp 密度上，所以这是「页面 dp」，用的时候要换算。
- */
-internal val CapsuleSideMargin = 12.dp
 
 @Composable
 fun MainShell(nav: NavState, container: AppContainer) {
@@ -212,21 +205,30 @@ fun MainShell(nav: NavState, container: AppContainer) {
     val meListState = rememberLazyListState()
     val searchListState = rememberLazyGridState()
 
-    val titleHeightPx = with(LocalDensity.current) { TitleRowHeight.toPx() }
-    val collapsePx = when (tab) {
-        0 -> feedCollapse
-        1 -> dynamicCollapse
+    val pageDensity = LocalDensity.current
+    val titleHeightPx = with(pageDensity) { TitleRowHeight.toPx() }
+    val feedCollapsedFraction: () -> Float = {
+        if (searchExpanded) 0f else (feedCollapse / titleHeightPx).coerceIn(0f, 1f)
+    }
+    val dynamicCollapsedFraction: () -> Float = {
+        (dynamicCollapse / titleHeightPx).coerceIn(0f, 1f)
+    }
+    val rawCollapseTarget = when (tab) {
+        0 -> (feedCollapse / titleHeightPx).coerceIn(0f, 1f)
+        1 -> (dynamicCollapse / titleHeightPx).coerceIn(0f, 1f)
         else -> 0f
     }
-    val rawCollapseTarget = (collapsePx / titleHeightPx).coerceIn(0f, 1f)
     // 搜索展开期间锁定标题行不折叠；收起后恢复跟踪列表滚动。
     val collapseTarget = if (tab == 0 && searchExpanded) 0f else rawCollapseTarget
     val collapseShown = remember { Animatable(collapseTarget) }
     var wasSearchExpanded by remember { mutableStateOf(searchExpanded) }
-    LaunchedEffect(collapseTarget, searchExpanded) {
+    var previousTab by remember { mutableIntStateOf(tab) }
+    LaunchedEffect(tab, collapseTarget, searchExpanded) {
+        val tabChanged = previousTab != tab
+        previousTab = tab
         val searchTransition = (wasSearchExpanded != searchExpanded) || (searchExpanded && collapseShown.value > 0f)
         wasSearchExpanded = searchExpanded
-        if (abs(collapseTarget - collapseShown.value) > 0.6f || searchTransition) {
+        if (tabChanged || abs(collapseTarget - collapseShown.value) > 0.6f || searchTransition) {
             collapseShown.animateTo(collapseTarget, tween(MainTabFadeMillis))
         } else {
             collapseShown.snapTo(collapseTarget)
@@ -358,6 +360,7 @@ fun MainShell(nav: NavState, container: AppContainer) {
                     searchExpanded = searchExpanded,
                     panelCovering = feedPanelCovering,
                     bounds = topBarBounds,
+                    scrollDensity = pageDensity,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
@@ -481,6 +484,8 @@ fun MainShell(nav: NavState, container: AppContainer) {
                     tab = tab,
                     nav = nav,
                     collapsed = collapsed,
+                    feedCollapsed = feedCollapsedFraction,
+                    dynamicCollapsed = dynamicCollapsedFraction,
                     avatarUrl = account?.face,
                     onAvatarClick = { nav.setTab(ME_TAB_INDEX) },
                     searchState = searchState,

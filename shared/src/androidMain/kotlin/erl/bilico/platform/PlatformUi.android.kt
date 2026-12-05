@@ -193,15 +193,28 @@ actual fun writeSystemVolume(value: Float) {
     }
 }
 
-private val COLOROS_ROTATION_VENDORS = setOf("oppo", "oneplus", "realme")
+private val SEAMLESS_ROTATION_VENDORS = setOf(
+    "oppo",
+    "oneplus",
+    "realme",
+    "xiaomi",
+    "redmi",
+    "poco",
+    "blackshark",
+    "vivo",
+    "iqoo",
+    "honor",
+)
 
-internal val isColorOsRotationVendor: Boolean = run {
+internal val isSeamlessRotationVendor: Boolean = run {
     val manufacturer = Build.MANUFACTURER.orEmpty().lowercase()
     val brand = Build.BRAND.orEmpty().lowercase()
-    manufacturer in COLOROS_ROTATION_VENDORS || brand in COLOROS_ROTATION_VENDORS
+    manufacturer in SEAMLESS_ROTATION_VENDORS || brand in SEAMLESS_ROTATION_VENDORS
 }
 
-actual val useNativeFullscreenRotation: Boolean = !isColorOsRotationVendor
+actual val useNativeFullscreenRotation: Boolean = !isSeamlessRotationVendor
+
+actual val platformRotatesFullscreenInPlace: Boolean = false
 
 // 方向语义与 UIInterfaceOrientation / degreesToLandscapeOrientation 对齐：
 // LandscapeRight (+90°) = 手机逆时针横屏（听筒在左，Android 标准 LANDSCAPE）；
@@ -217,6 +230,34 @@ actual fun setScreenOrientation(context: PlatformContext, orientation: PlatformO
             PlatformOrientation.Unspecified -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
+}
+
+internal actual fun predictUnspecifiedExitBehavior(
+    context: PlatformContext,
+    deviceSide: Int,
+    sensorActive: Boolean,
+): UnspecifiedExitBehavior {
+    val activity = AndroidPlatformBridge.currentActivity() ?: return UnspecifiedExitBehavior.UNKNOWN
+    val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        activity.display?.rotation
+    } else {
+        @Suppress("DEPRECATION")
+        activity.windowManager?.defaultDisplay?.rotation
+    }
+    val portraitNatural = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+    if (!portraitNatural) return UnspecifiedExitBehavior.STAY_LANDSCAPE
+    val autoRotateOn = runCatching {
+        Settings.System.getInt(activity.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+    }.getOrDefault(false)
+    if (!autoRotateOn) return UnspecifiedExitBehavior.RETURN_TO_PORTRAIT
+    if (sensorActive) {
+        return if (deviceSide == 0) {
+            UnspecifiedExitBehavior.RETURN_TO_PORTRAIT
+        } else {
+            UnspecifiedExitBehavior.STAY_LANDSCAPE
+        }
+    }
+    return UnspecifiedExitBehavior.UNKNOWN
 }
 
 actual fun currentWindowLandscapeOrientation(context: PlatformContext): PlatformOrientation? {
@@ -288,13 +329,13 @@ actual fun currentAppVersionCode(context: PlatformContext): Long =
             @Suppress("DEPRECATION")
             info.versionCode.toLong()
         }
-    }.getOrDefault(142L)
+    }.getOrDefault(143L)
 
 actual fun currentAppVersionName(context: PlatformContext): String =
     runCatching {
         val pm = context.androidContext.packageManager
         pm.getPackageInfo(context.androidContext.packageName, 0).versionName
-    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.4.4-pre"
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.4.5-pre"
 
 private val ChipTabCausticDark = Color(0x33FFFFFF)
 private val ChipTabCausticBottomOffset = 4.299988.dp

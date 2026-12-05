@@ -1,5 +1,12 @@
 package erl.bilico.feature.video
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -7,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -36,6 +44,7 @@ import erl.bilico.platform.LocalScreenConfig
 import erl.bilico.platform.PlatformContext
 import erl.bilico.platform.PlatformOrientation
 import erl.bilico.platform.currentWindowLandscapeOrientation
+import erl.bilico.platform.platformRotatesFullscreenInPlace
 import erl.bilico.platform.rememberDeviceOrientationSide
 import erl.bilico.platform.shareText
 import erl.bilico.platform.uptimeMillis
@@ -164,7 +173,10 @@ internal fun rememberPlayerFullscreenController(
     var fullscreen by rememberSaveable {
         mutableStateOf(windowLandscape && allowLandscape && landscapeAutoFullscreen)
     }
-    val portraitStage = isPortraitVideoStage(videoAspect, fullscreen && windowLandscape)
+    val portraitStage = isPortraitVideoStage(
+        videoAspect,
+        fullscreen && (windowLandscape || platformRotatesFullscreenInPlace),
+    )
     val allowAutoLandscape = videoAspect >= 1f
     val autoFullscreenOnSensor = landscapeAutoFullscreen || !allowLandscape
     val deviceSide = rememberDeviceOrientationSide(if (orientationEnabled) autoRotateMode else 0)
@@ -440,19 +452,39 @@ internal fun BoxScope.VideoMessageToast(
     inPipMode: Boolean,
     inFullscreen: Boolean = false,
 ) {
-    if (message != null && !inPipMode) {
-        Text(
-            text = message,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .then(if (inFullscreen) Modifier else Modifier.navigationBarsPadding())
-                .padding(bottom = if (inFullscreen) 64.dp else 96.dp)
-                .clip(SquircleShape(8.dp))
-                .background(Color(0xCC000000))
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            style = COUITheme.textStyles.footnote1,
-            color = Color.White,
-        )
+    val shouldShow = message != null && !inPipMode
+    var retainedMessage by remember { mutableStateOf(message) }
+    val visibilityState = remember { MutableTransitionState(shouldShow) }
+    visibilityState.targetState = shouldShow
+    SideEffect {
+        if (message != null) {
+            retainedMessage = message
+        } else if (visibilityState.isIdle && !visibilityState.currentState) {
+            retainedMessage = null
+        }
+    }
+    AnimatedVisibility(
+        visibleState = visibilityState,
+        enter = fadeIn(tween(220, easing = ColorOSMoveEase)) +
+            slideInVertically(tween(220, easing = ColorOSMoveEase)) { it },
+        exit = fadeOut(tween(180, easing = ColorOSMoveEase)) +
+            slideOutVertically(tween(180, easing = ColorOSMoveEase)) { it },
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .then(if (inFullscreen) Modifier else Modifier.navigationBarsPadding())
+            .padding(bottom = if (inFullscreen) 64.dp else 96.dp),
+    ) {
+        retainedMessage?.let { text ->
+            Text(
+                text = text,
+                modifier = Modifier
+                    .clip(SquircleShape(8.dp))
+                    .background(Color(0xCC000000))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                style = COUITheme.textStyles.footnote1,
+                color = Color.White,
+            )
+        }
     }
 }
 
