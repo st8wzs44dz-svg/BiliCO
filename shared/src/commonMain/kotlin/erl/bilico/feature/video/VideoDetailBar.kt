@@ -98,6 +98,7 @@ internal fun VideoDetailBar(
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
     backdrop: Backdrop? = LocalBackdrop.current,
+    tabLabels: List<String>? = null,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val scheme = COUITheme.colorScheme
@@ -108,11 +109,14 @@ internal fun VideoDetailBar(
     val commentCountText = remember(commentCount) {
         if (commentCount > 0L) Formatters.formatStat(commentCount) else null
     }
+    val hasSingleCommentTab = tabLabels?.size == 1
+    val firstTabLabel = tabLabels?.firstOrNull() ?: "简介"
+    val commentsTabActive = hasSingleCommentTab || selected == 1
     val density = LocalDensity.current
     val minCapsulePx = with(density) { MIN_DANMAKU_CAPSULE_WIDTH.roundToPx() }
     val baseGapPx = with(density) { DETAIL_BAR_GAP.roundToPx() }
 
-    val sortVisible = selected == 1 && commentSort != null
+    val sortVisible = commentsTabActive && commentSort != null
     val sortReveal = animateFloatAsState(
         targetValue = if (sortVisible) 1f else 0f,
         animationSpec = tween(DETAIL_RESIZE_MILLIS, easing = COUIMoveEase),
@@ -148,14 +152,16 @@ internal fun VideoDetailBar(
                         translationX = -size.width * collapse
                     },
                 ) {
-                    ChipTab("简介", selected == 0, onClick = { onSelect(0) }, backdrop = barBackdrop)
+                    if (!hasSingleCommentTab) {
+                        ChipTab(firstTabLabel, selected == 0, onClick = { onSelect(0) }, backdrop = barBackdrop)
+                    }
                     VideoCommentChip(
                         count = commentCountText,
-                        selected = selected == 1,
+                        selected = commentsTabActive,
                         sort = commentSort ?: CommentSort.Hot,
                         sortEnabled = sortVisible && !composing,
                         reveal = sortReveal,
-                        onSelect = { onSelect(1) },
+                        onSelect = { onSelect(if (hasSingleCommentTab) 0 else 1) },
                         onToggleSort = onToggleCommentSort,
                         backdrop = barBackdrop,
                     )
@@ -480,11 +486,12 @@ internal fun DetailBarGlassSurface(
     content: @Composable () -> Unit,
 ) {
     val isDark = containerColor.luminance() < 0.5f
-    val blurEnabled = BlurEffectsEnabled && isBlurEnabled() && backdrop != null && !LocalTransitionFastGlass.current
+    val materialBlurOn = BlurEffectsEnabled && isBlurEnabled()
+    val blurEnabled = materialBlurOn && backdrop != null && !LocalTransitionFastGlass.current
     val density = LocalDensity.current
-    val extraHeightPx = with(density) { extraHeight.roundToPx() }
+    val extraHeightPx = if (materialBlurOn) with(density) { extraHeight.roundToPx() } else 0
     val topInsetPx = with(density) { topInset.roundToPx() }
-    val materialTopPx = if (showTopRow || fullTopBlur || topInset <= 0.dp) 0 else topInsetPx
+    val materialTopPx = if (!materialBlurOn || showTopRow || fullTopBlur || topInset <= 0.dp) 0 else topInsetPx
     val barOnlyHeight = DETAIL_BAR_HEIGHT + extraHeight
     val totalHeight = topInset + barOnlyHeight
     val isTwoRow = topInset > 0.dp
@@ -588,7 +595,13 @@ internal fun DetailBarGlassSurface(
                 Modifier
             },
         )
-        .background(gradientBrush)
+        .then(
+            if (!materialBlurOn) {
+                Modifier.background(containerColor.copy(alpha = 1f))
+            } else {
+                Modifier.background(gradientBrush)
+            },
+        )
 
     Layout(
         content = {

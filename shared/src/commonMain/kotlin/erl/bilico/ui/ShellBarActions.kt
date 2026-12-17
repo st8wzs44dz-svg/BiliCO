@@ -1,10 +1,15 @@
 package erl.bilico.ui
 
-import erl.bilico.platform.platformUseCompactNavBarInset
+import erl.bilico.platform.LocalScreenConfig
 import erl.bilico.platform.rememberHorizontalSafePadding
 import erl.bilico.platform.uptimeMillis
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import io.github.suqi8.coui.kmp.anim.COUIOutEase
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -20,12 +25,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -44,6 +48,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -55,18 +60,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import erl.bilico.data.settings.HomeTabType
+import erl.bilico.data.settings.HomeTopBarShortcut
+import erl.bilico.data.settings.HomeTopBarShortcutsLayout
+import erl.bilico.data.settings.RankingSectionStyle
 import erl.bilico.data.util.Formatters
 import erl.bilico.di.LocalAppContainer
 import erl.bilico.feature.search.FeedTitleRow
 import erl.bilico.feature.search.SearchUiState
 import erl.bilico.ui.components.CouiMenuItem
 import erl.bilico.ui.components.CouiPopupMenu
+import erl.bilico.ui.components.MenuEditIcon
+import erl.bilico.ui.components.MenuGridColumnsIcon
+import erl.bilico.ui.components.MenuSettingsIcon
 import erl.bilico.ui.components.NavDynamicFilledIcon
 import erl.bilico.ui.components.NavDynamicOutlineIcon
 import erl.bilico.ui.components.NavHomeFilledIcon
 import erl.bilico.ui.components.NavHomeOutlineIcon
 import erl.bilico.ui.components.NavMeFilledIcon
 import erl.bilico.ui.components.NavMeOutlineIcon
+import erl.bilico.ui.components.buildColumnSelectionMenuItems
+import erl.bilico.ui.components.menuIcon
+import erl.bilico.ui.components.resolveLandscapeEffectiveColumns
 import io.github.suqi8.coui.kmp.basic.Badge
 import io.github.suqi8.coui.kmp.basic.BottomFloatingAccessoryNavigationBar
 import io.github.suqi8.coui.kmp.basic.BottomFloatingAccessoryNavigationBarDefaults
@@ -82,11 +97,19 @@ import io.github.suqi8.coui.kmp.basic.scrollToTopOnTap
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.basic.Search
 import io.github.suqi8.coui.kmp.icon.extended.Add
+import io.github.suqi8.coui.kmp.icon.extended.Blocklist
 import io.github.suqi8.coui.kmp.icon.extended.Contacts
-import io.github.suqi8.coui.kmp.icon.extended.Edit
 import io.github.suqi8.coui.kmp.icon.extended.Email
 import io.github.suqi8.coui.kmp.icon.extended.More
+import io.github.suqi8.coui.kmp.icon.extended.Playlist
 import io.github.suqi8.coui.kmp.icon.extended.Settings
+import io.github.suqi8.coui.kmp.icon.line.AccountCircle
+import io.github.suqi8.coui.kmp.icon.line.ActionStar
+import io.github.suqi8.coui.kmp.icon.line.Bookmark
+import io.github.suqi8.coui.kmp.icon.line.Download
+import io.github.suqi8.coui.kmp.icon.line.History
+import io.github.suqi8.coui.kmp.icon.line.NavFollow
+import io.github.suqi8.coui.kmp.icon.line.WebRefresh
 import io.github.suqi8.coui.kmp.theme.COUITheme
 
 /** 顶栏左上角头像的直径。 */
@@ -100,6 +123,7 @@ private const val BottomBarDoubleTapMillis = 300L
 internal fun FeedAvatar(
     url: String?,
     onClick: () -> Unit,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val sizePx = with(LocalDensity.current) { AvatarSize.roundToPx() }
@@ -109,7 +133,7 @@ internal fun FeedAvatar(
             .size(AvatarSize)
             .clip(CircleShape)
             .background(COUITheme.colorScheme.surfaceContainerHigh)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .testTag("top_avatar"),
         contentAlignment = Alignment.Center,
     ) {
@@ -160,6 +184,134 @@ internal fun MessagesActionButton(
     }
 }
 
+internal fun HomeTopBarShortcut.iconVector(): ImageVector = when (this) {
+    HomeTopBarShortcut.AVATAR -> COUIIcons.Contacts
+    HomeTopBarShortcut.SEARCH -> COUIIcons.Basic.Search
+    HomeTopBarShortcut.MESSAGES -> COUIIcons.Email
+    HomeTopBarShortcut.HISTORY -> COUIIcons.Line.History
+    HomeTopBarShortcut.FAVORITES -> COUIIcons.Line.ActionStar
+    HomeTopBarShortcut.WATCH_LATER -> COUIIcons.Playlist
+    HomeTopBarShortcut.DOWNLOADS -> COUIIcons.Line.Download
+    HomeTopBarShortcut.BANGUMI_FOLLOW -> COUIIcons.Line.Bookmark
+    HomeTopBarShortcut.FOLLOWING -> COUIIcons.Line.NavFollow
+    HomeTopBarShortcut.SPACE -> COUIIcons.Line.AccountCircle
+    HomeTopBarShortcut.BLOCK_MANAGER -> COUIIcons.Blocklist
+    HomeTopBarShortcut.SETTINGS -> COUIIcons.Settings
+    HomeTopBarShortcut.REFRESH -> COUIIcons.Line.WebRefresh
+}
+
+@Composable
+internal fun HomeTopBarShortcutButton(
+    shortcut: HomeTopBarShortcut,
+    nav: NavState,
+    avatarUrl: String?,
+    accountMid: Long?,
+    onAvatarClick: () -> Unit,
+    onSearchOpen: () -> Unit,
+    onFeedRefresh: () -> Unit,
+    enabled: Boolean = true,
+    wrapAvatarInActionSlot: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    when (shortcut) {
+        HomeTopBarShortcut.AVATAR -> {
+            if (wrapAvatarInActionSlot) {
+                Box(
+                    modifier = modifier.size(40.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FeedAvatar(
+                        url = avatarUrl,
+                        onClick = onAvatarClick,
+                        enabled = enabled,
+                    )
+                }
+            } else {
+                FeedAvatar(
+                    url = avatarUrl,
+                    onClick = onAvatarClick,
+                    enabled = enabled,
+                    modifier = modifier,
+                )
+            }
+        }
+
+        HomeTopBarShortcut.MESSAGES -> {
+            MessagesActionButton(
+                nav = nav,
+                enabled = enabled,
+                modifier = modifier,
+            )
+        }
+
+        else -> {
+            val onClick: () -> Unit = when (shortcut) {
+                HomeTopBarShortcut.SEARCH -> onSearchOpen
+                HomeTopBarShortcut.HISTORY -> { { nav.push(Route.History) } }
+                HomeTopBarShortcut.FAVORITES -> { { nav.push(Route.Favorites) } }
+                HomeTopBarShortcut.WATCH_LATER -> { { nav.push(Route.WatchLater) } }
+                HomeTopBarShortcut.DOWNLOADS -> { { nav.push(Route.Downloads) } }
+                HomeTopBarShortcut.BANGUMI_FOLLOW -> { { nav.push(Route.BangumiFollow) } }
+                HomeTopBarShortcut.FOLLOWING -> { { nav.push(Route.Following) } }
+                HomeTopBarShortcut.SPACE -> {
+                    { accountMid?.let { nav.push(Route.Space(it)) } ?: nav.push(Route.Login) }
+                }
+                HomeTopBarShortcut.BLOCK_MANAGER -> { { nav.push(Route.BlockManager) } }
+                HomeTopBarShortcut.SETTINGS -> { { nav.push(Route.Settings) } }
+                HomeTopBarShortcut.REFRESH -> onFeedRefresh
+                HomeTopBarShortcut.AVATAR, HomeTopBarShortcut.MESSAGES -> { {} }
+            }
+            HighlightedIconButton(
+                onClick = onClick,
+                enabled = enabled,
+                modifier = modifier
+                    .couiTopAppBarActionItem()
+                    .testTag("top_shortcut_${shortcut.id}"),
+            ) {
+                Icon(shortcut.iconVector(), shortcut.label, Modifier.size(24.dp))
+            }
+        }
+    }
+}
+
+/** 「我的」页顶栏右上角更多菜单（编辑资料、设置），供竖屏与横屏右栏顶栏共用。 */
+@Composable
+internal fun MeTopBarMoreButton(
+    nav: NavState,
+    onEditProfile: () -> Unit,
+    modifier: Modifier = Modifier,
+    extraItems: List<CouiMenuItem> = emptyList(),
+) {
+    var meMenuExpanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        HighlightedIconButton(
+            onClick = { meMenuExpanded = true },
+            modifier = Modifier
+                .couiTopAppBarActionItem()
+                .testTag("top_me_menu"),
+        ) {
+            Icon(COUIIcons.More, "更多", Modifier.size(24.dp))
+        }
+        CouiPopupMenu(
+            show = meMenuExpanded,
+            onDismiss = { meMenuExpanded = false },
+            alignment = PopupPositionProvider.Align.End,
+            items = extraItems + listOf(
+                CouiMenuItem(
+                    label = "编辑资料",
+                    icon = menuIcon(MenuEditIcon),
+                    onClick = onEditProfile,
+                ),
+                CouiMenuItem(
+                    label = "设置",
+                    icon = menuIcon(MenuSettingsIcon),
+                    onClick = { nav.push(Route.Settings) },
+                ),
+            ),
+        )
+    }
+}
+
 @Composable
 internal fun RowScope.TabActions(
     tab: Int,
@@ -180,54 +332,43 @@ internal fun RowScope.TabActions(
             MessagesActionButton(nav = nav)
         }
 
-        ME_TAB_INDEX -> {
-            var meMenuExpanded by remember { mutableStateOf(false) }
-            val menuScheme = COUITheme.colorScheme
-            Box {
-                HighlightedIconButton(
-                    onClick = { meMenuExpanded = true },
-                    modifier = Modifier
-                        .couiTopAppBarActionItem()
-                        .testTag("top_me_menu"),
-                ) {
-                    Icon(COUIIcons.More, "更多", Modifier.size(24.dp))
-                }
-                CouiPopupMenu(
-                    show = meMenuExpanded,
-                    onDismiss = { meMenuExpanded = false },
-                    alignment = PopupPositionProvider.Align.End,
-                    items = listOf(
-                        CouiMenuItem(
-                            label = "编辑资料",
-                            icon = { iconModifier ->
-                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = COUIIcons.Edit,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = menuScheme.onSurfaceContainer,
-                                    )
-                                }
-                            },
-                            onClick = onEditProfile,
-                        ),
-                        CouiMenuItem(
-                            label = "设置",
-                            icon = { iconModifier ->
-                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = COUIIcons.Settings,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = menuScheme.onSurfaceContainer,
-                                    )
-                                }
-                            },
-                            onClick = { nav.push(Route.Settings) },
-                        ),
-                    ),
+        1 -> {
+            val screenConfig = LocalScreenConfig.current
+            val container = LocalAppContainer.current
+            if (screenConfig.isLandscape && container != null) {
+                val generalColumns by container.settings.feed.dynamicColumns.collectAsStateWithLifecycle()
+                val landscapeColumns by container.settings.feed.landscapeDynamicColumns.collectAsStateWithLifecycle()
+                val activeColumns = resolveLandscapeEffectiveColumns(
+                    savedLandscapeColumns = landscapeColumns,
+                    screenConfig = screenConfig,
+                    portraitFallback = generalColumns,
+                    minCardWidthDp = if (generalColumns <= 1) 420 else 320,
                 )
+                var dynamicMenuExpanded by remember { mutableStateOf(false) }
+                Box {
+                    HighlightedIconButton(
+                        onClick = { dynamicMenuExpanded = true },
+                        modifier = Modifier
+                            .couiTopAppBarActionItem()
+                            .testTag("top_dynamic_columns"),
+                    ) {
+                        Icon(COUIIcons.More, "列数设置", Modifier.size(24.dp))
+                    }
+                    CouiPopupMenu(
+                        show = dynamicMenuExpanded,
+                        onDismiss = { dynamicMenuExpanded = false },
+                        alignment = PopupPositionProvider.Align.End,
+                        items = buildColumnSelectionMenuItems(
+                            currentColumns = activeColumns,
+                            onSelect = container.settings.feed::setLandscapeDynamicColumns,
+                        ),
+                    )
+                }
             }
+        }
+
+        ME_TAB_INDEX -> {
+            MeTopBarMoreButton(nav = nav, onEditProfile = onEditProfile)
         }
     }
 }
@@ -250,6 +391,7 @@ internal fun PageTitleBar(
                 Box(
                     Modifier
                         .fillMaxSize()
+                        .drawWithContent { if (1f - collapsed() > 0.001f) drawContent() }
                         .graphicsLayer {
                             translationY = -collapsed() * titleHeightPx
                             alpha = 1f - collapsed()
@@ -270,6 +412,7 @@ internal fun PageTitleBar(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(end = TopAppBarDefaults.ActionIconPadding)
+                    .drawWithContent { if (1f - collapsed() > 0.001f) drawContent() }
                     .graphicsLayer {
                         translationY = -collapsed() * titleHeightPx / 2f
                     }
@@ -339,23 +482,11 @@ internal fun FloatingBottomBar(
         }
     }
 
-    val density = LocalDensity.current
-    val navInsetModifier = if (platformUseCompactNavBarInset) {
-        val bottomInset = if (WindowInsets.navigationBars.getBottom(density) > 0) {
-            BottomFloatingNavigationBarDefaults.MenuToScreenNaviDistance
-        } else {
-            0.dp
-        }
-        Modifier.padding(bottom = bottomInset)
-    } else {
-        Modifier.navigationBarsPadding()
-    }
-
     Box(
         modifier
             .fillMaxWidth()
             .padding(rememberHorizontalSafePadding())
-            .then(navInsetModifier),
+            .padding(bottom = BottomFloatingNavigationBarDefaults.navigationBarPadding()),
         contentAlignment = Alignment.BottomCenter,
     ) {
         // 预先占住右下角融合球槽位坐标，首帧收起时就有精确落点。
@@ -487,8 +618,12 @@ internal fun MainTitleRow(
     tab: Int,
     nav: NavState,
     collapsed: () -> Float,
+    feedCollapsed: () -> Float,
+    dynamicCollapsed: () -> Float,
     avatarUrl: String?,
+    accountMid: Long?,
     onAvatarClick: () -> Unit,
+    topBarShortcuts: HomeTopBarShortcutsLayout,
     searchState: SearchUiState,
     onQueryChange: (String) -> Unit,
     searchExpanded: Boolean,
@@ -500,15 +635,56 @@ internal fun MainTitleRow(
     onSortMenuOpen: () -> Unit,
     onEditProfile: () -> Unit,
     panelAlpha: () -> Float,
+    feedTabs: List<HomeTabType>,
+    feedTabLabels: List<String>,
+    feedPager: PagerState,
+    onSegment: (Int) -> Unit,
+    onFeedReselect: () -> Unit,
+    rankingSectionIndex: Int,
+    onRankingSectionSelect: (Int) -> Unit,
+    rankingSectionStyle: RankingSectionStyle,
+    rankingSectionArrow: Boolean,
+    singleRowFeedTopBar: Boolean,
+    onFeedRefresh: () -> Unit,
     modifier: Modifier = Modifier,
+    feedSelectedSegment: Int = feedPager.targetPage,
 ) {
-    Crossfade(
+    val feedNeedsTwoRow = feedTabs.size > 1 && !singleRowFeedTopBar
+    AnimatedContent(
         targetState = tab,
-        animationSpec = tween(MainTabFadeMillis),
+        transitionSpec = {
+            fadeIn(tween(durationMillis = 187, delayMillis = 33, easing = COUIOutEase))
+                .togetherWith(
+                    fadeOut(tween(durationMillis = 165, easing = COUIOutEase)),
+                )
+                .using(SizeTransform(clip = false))
+        },
         modifier = modifier.scrollToTopOnTap(),
         label = "mainTitleRow",
     ) { page ->
         if (page == 0) {
+            val inlineTabs: (@Composable () -> Unit)? = if (singleRowFeedTopBar && feedTabs.size > 1) {
+                {
+                    FeedSegmentTabBar(
+                        tab = tab,
+                        searchExpanded = searchExpanded,
+                        feedTabs = feedTabs,
+                        feedTabLabels = feedTabLabels,
+                        feedPager = feedPager,
+                        onSegment = onSegment,
+                        onFeedReselect = onFeedReselect,
+                        rankingSectionIndex = rankingSectionIndex,
+                        onRankingSectionSelect = onRankingSectionSelect,
+                        rankingSectionStyle = rankingSectionStyle,
+                        rankingSectionArrow = rankingSectionArrow,
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalPadding = 0.dp,
+                        feedSelectedSegment = feedSelectedSegment,
+                    )
+                }
+            } else {
+                null
+            }
             FeedTitleRow(
                 searchState = searchState,
                 onQueryChange = onQueryChange,
@@ -517,19 +693,34 @@ internal fun MainTitleRow(
                 onSearchCancel = onSearchCancel,
                 onSearchSubmit = onSearchSubmit,
                 avatarUrl = avatarUrl,
+                accountMid = accountMid,
                 onAvatarClick = onAvatarClick,
+                topBarShortcuts = topBarShortcuts,
+                onFeedRefresh = onFeedRefresh,
                 nav = nav,
-                collapsed = collapsed,
+                collapsed = { if (tab == 0 && feedNeedsTwoRow) collapsed() else feedCollapsed() },
                 showingResults = showingResults,
                 onTabChange = onTabChange,
                 onSortMenuOpen = onSortMenuOpen,
                 panelAlpha = panelAlpha,
                 modifier = Modifier.fillMaxWidth(),
+                inlineTabs = inlineTabs,
+            )
+        } else if (page == ME_TAB_INDEX && LocalScreenConfig.current.isLandscape) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
+                    .height(TitleRowHeight),
             )
         } else {
+            val pageCollapsed: () -> Float = when (page) {
+                1 -> { { if (tab == 1) collapsed() else dynamicCollapsed() } }
+                else -> { { 0f } }
+            }
             PageTitleBar(
                 title = tabTitles.getOrElse(page) { "" },
-                collapsed = collapsed,
+                collapsed = pageCollapsed,
                 actions = { TabActions(page, nav, onSearch = {}, onEditProfile = onEditProfile) },
             )
         }

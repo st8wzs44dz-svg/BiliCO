@@ -351,7 +351,7 @@ fun FavoriteFolderScreen(
             val selected = video.bvid in selectedBvids
             val swipe = rememberSwipeRevealState()
             val cardCornerRadius = COUITheme.dimens.card.cornerRadius
-            val swipeStyle = SwipeRevealDefaults.cardStyle(
+            val swipeStyle = SwipeRevealDefaults.largeActionStyle(
                 cornerRadius = cardCornerRadius,
                 cornerWeight = CardDefaults.Weight,
                 containerColor = CardDefaults.defaultColors().color,
@@ -393,7 +393,7 @@ fun FavoriteFolderScreen(
                                 when {
                                     selectionMode -> toggleSelect(video.bvid)
                                     swipe.isRevealed -> scope.launch { swipe.close() }
-                                    else -> nav.push(Route.Video(video.bvid))
+                                    else -> nav.push(Route.Video(video.bvid, initialAspect = video.aspect))
                                 }
                             },
                             onLongClick = {

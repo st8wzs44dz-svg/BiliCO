@@ -56,7 +56,6 @@ import coil3.compose.AsyncImage
 import erl.bilico.data.model.BangumiCard
 import erl.bilico.data.util.Formatters
 import erl.bilico.di.AppContainer
-import erl.bilico.feature.feed.FeedSegmentRowHeight
 import erl.bilico.feature.feed.HandleFeedPrimaryTap
 import erl.bilico.platform.LocalScreenConfig
 import erl.bilico.platform.adaptiveGridColumns
@@ -66,22 +65,22 @@ import erl.bilico.ui.BiliCoTheme
 import erl.bilico.ui.NavState
 import erl.bilico.ui.Route
 import erl.bilico.ui.TitleRowHeight
+import erl.bilico.ui.components.BiliFullPagePullToRefresh
+import erl.bilico.ui.components.CoverImage
+import erl.bilico.ui.components.DoubleTapRefreshEffect
 import erl.bilico.ui.components.EmptyState
 import erl.bilico.ui.components.ErrorState
-import erl.bilico.ui.components.FullPageRefreshHoldMillis
 import erl.bilico.ui.components.FullPageRefreshTexts
 import erl.bilico.ui.components.LoadingState
 import erl.bilico.ui.components.navBottomPadding
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
-import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private val BangumiPosterPlaceholder = Color(0xFF1E1E22)
@@ -100,6 +99,7 @@ fun BangumiRankSection(
     refreshTick: Int,
     primaryTapTick: Int = 0,
     pagerScrolling: () -> Boolean = { false },
+    pullTopInset: Dp = topInset,
 ) {
     BindScrollToTop(gridState, enabled = active)
     val viewModel: BangumiRankViewModel = viewModel { BangumiRankViewModel(container.pgc) }
@@ -130,19 +130,26 @@ fun BangumiRankSection(
             .collect(onCollapse)
     }
 
-    // 双击当前分段：直接停在被下拉位置刷新，回顶对齐该位置，刷新完再回顶。
-    // 切走底栏会把这一页拆掉。进来时先记住当时的计数，回来重组不会把上次那次再刷一遍。
-    val refreshBaseline = remember { mutableIntStateOf(refreshTick) }
-    LaunchedEffect(refreshTick) {
-        if (refreshTick == refreshBaseline.intValue || !active) return@LaunchedEffect
-        pullState.snapToRefreshing { viewModel.refresh() }
-        if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
+    DoubleTapRefreshEffect(
+        refreshTick = refreshTick,
+        active = active,
+        pullState = pullState,
+        isRefreshing = { viewModel.state.value.isRefreshing },
+        isAtTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
+        scrollNearTopAndAnimate = {
             if (gridState.firstVisibleItemIndex > 6) {
                 gridState.scrollToItem(6)
             }
             gridState.animateScrollToItem(0)
-        }
-    }
+        },
+        onStartRefresh = { minSpin, postBarrier, barrier ->
+            viewModel.refresh(
+                minimumSpinMillis = minSpin,
+                minAfterBarrierMillis = postBarrier,
+                waitBeforeCommit = barrier,
+            )
+        },
+    )
 
     HandleFeedPrimaryTap(
         primaryTapTick = primaryTapTick,
@@ -160,15 +167,20 @@ fun BangumiRankSection(
     }
 
     BiliCoTheme(darkMode = 2) {
-        FullPagePullToRefresh(
+        BiliFullPagePullToRefresh(
             isRefreshing = state.isRefreshing,
-            onRefresh = { scope.launch { viewModel.refresh() } },
+            onRefreshWithBarrier = { minSpin, postBarrier, barrier ->
+                viewModel.refresh(
+                    minimumSpinMillis = minSpin,
+                    minAfterBarrierMillis = postBarrier,
+                    waitBeforeCommit = barrier,
+                )
+            },
             modifier = Modifier.fillMaxSize(),
             state = pullState,
-            contentPadding = PaddingValues(top = topInset + FeedSegmentRowHeight),
+            contentPadding = PaddingValues(top = pullTopInset),
             colors = fullPagePullToRefreshColors(backgroundColor = Color.Transparent),
             refreshTexts = FullPageRefreshTexts,
-            completeHoldDurationMillis = FullPageRefreshHoldMillis,
         ) {
             LazyVerticalGrid(
                 state = gridState,
@@ -176,7 +188,7 @@ fun BangumiRankSection(
                 modifier = Modifier.fillMaxSize().scrollEndHaptic(),
                 contentPadding = PaddingValues(
                     start = 12.dp + safePadding.calculateLeftPadding(layoutDirection),
-                    top = topInset + FeedSegmentRowHeight,
+                    top = topInset,
                     end = 12.dp + safePadding.calculateRightPadding(layoutDirection),
                     bottom = 66.dp + navBottomPadding(),
                 ),

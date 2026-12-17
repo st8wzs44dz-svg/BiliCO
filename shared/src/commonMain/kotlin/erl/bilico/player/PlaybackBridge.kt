@@ -141,6 +141,12 @@ object PlaybackBridge {
         _externalInteractions.tryEmit(PlaybackInteractionEvent(aid = aid, liked = liked, favorited = favorited))
     }
 
+    @Volatile
+    private var loadedRoutePlayer: BiliPlayer? = null
+
+    @Volatile
+    private var loadedRouteBvid: String = ""
+
     fun bind(
         player: BiliPlayer,
         title: String,
@@ -233,8 +239,52 @@ object PlaybackBridge {
         onSessionStop?.invoke()
     }
 
+    fun markRouteOwner(player: BiliPlayer, bvid: String) {
+        loadedRoutePlayer = player
+        loadedRouteBvid = bvid
+    }
+
+    fun isRouteMediaOwned(player: BiliPlayer, bvid: String): Boolean {
+        val ownedByPlayer = loadedRoutePlayer == null || loadedRoutePlayer === player
+        val ownedByBvid = loadedRouteBvid == bvid
+        val matchesActiveMedia = bvid.isNotEmpty() && activeMediaId.startsWith("$bvid/")
+        return ownedByPlayer && ownedByBvid && matchesActiveMedia
+    }
+
+    fun forgetRouteOwner(player: BiliPlayer) {
+        if (loadedRoutePlayer === player) {
+            loadedRoutePlayer = null
+            loadedRouteBvid = ""
+        }
+    }
+
+    fun suppressStaleFrameForRoute(player: BiliPlayer, bvid: String) {
+        val mismatch = loadedRoutePlayer === player && loadedRouteBvid.isNotEmpty() && loadedRouteBvid != bvid
+        if (mutedForRouteSwitch || mismatch) {
+            player.prepareForMediaSwitch()
+        }
+    }
+
+    fun resetPlayerIfSwitchingRoute(player: BiliPlayer, bvid: String): Boolean {
+        val switchedFromOrb = consumeRouteSwitchMute(player)
+        val switchedFromOtherBvid = loadedRoutePlayer === player && loadedRouteBvid.isNotEmpty() && loadedRouteBvid != bvid
+        if (switchedFromOrb || switchedFromOtherBvid) {
+            player.prepareForMediaSwitch()
+            player.stop()
+            player.clearMediaItems()
+            activeMediaId = ""
+            markRouteOwner(player, bvid)
+            return true
+        }
+        markRouteOwner(player, bvid)
+        return false
+    }
+
     fun muteForRouteSwitch() {
-        activePlayer?.volume = 0f
+        activePlayer?.let {
+            it.volume = 0f
+            it.prepareForMediaSwitch()
+        }
         mutedForRouteSwitch = true
         currentIsPlaying = false
     }
@@ -255,6 +305,9 @@ object PlaybackBridge {
             it.stop()
             it.clearMediaItems()
             activeMediaId = ""
+            if (loadedRoutePlayer === it) {
+                loadedRouteBvid = ""
+            }
         }
         currentIsPlaying = false
         onSessionStop?.invoke()
@@ -287,36 +340,70 @@ fun rememberPlaybackPlayer(key: Any, factory: () -> BiliPlayer): BiliPlayer {
     return remember(holder, registryKey) { holder.obtain() }
 }
 
+fun prewarmPlaybackPlayer(key: Any, factory: () -> BiliPlayer) {
+    val registryKey = key.toString()
+    if (playerRegistry.containsKey(registryKey) || standbyPlayers.containsKey(registryKey)) return
+    standbyPlayers[registryKey] = factory()
+}
+
+fun parkPlaybackPlayer(key: Any) {
+    playerRegistry[key.toString()]?.park()
+}
+
 fun releasePlaybackPlayer(key: Any) {
-    playerRegistry.remove(key.toString())?.release()
+    val registryKey = key.toString()
+    standbyPlayers.remove(registryKey)?.release()
+    playerRegistry.remove(registryKey)?.release()
+}
+
+fun releaseStandbyPlaybackPlayers() {
+    val items = standbyPlayers.values.toList()
+    standbyPlayers.clear()
+    items.forEach { it.release() }
 }
 
 private val playerRegistry = HashMap<String, PlaybackPlayerHolder>()
+private val standbyPlayers = HashMap<String, BiliPlayer>()
 
 private class PlaybackPlayerHolder(
     private val registryKey: String,
     private val factory: () -> BiliPlayer,
 ) : ViewModel() {
-    private var active: BiliPlayer = factory()
+    private var active: BiliPlayer = standbyPlayers.remove(registryKey) ?: factory()
     private var released = false
+    private var parked = false
 
     fun obtain(): BiliPlayer {
         if (released) {
             released = false
-            active = factory()
+            parked = false
+            active = standbyPlayers.remove(registryKey) ?: factory()
+        } else if (parked) {
+            parked = false
         }
         return active
+    }
+
+    fun park() {
+        if (released || parked) return
+        parked = true
+        PlaybackBridge.detach(active)
+        PlaybackBridge.forgetRouteOwner(active)
+        active.prepareForPoolReuse()
     }
 
     fun release() {
         if (released) return
         released = true
+        parked = false
         PlaybackBridge.detach(active)
+        PlaybackBridge.forgetRouteOwner(active)
         active.release()
     }
 
     override fun onCleared() {
         release()
+        standbyPlayers.remove(registryKey)?.release()
         playerRegistry.remove(registryKey)
     }
 }

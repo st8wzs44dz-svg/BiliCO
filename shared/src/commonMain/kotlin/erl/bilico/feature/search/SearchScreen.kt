@@ -135,6 +135,7 @@ fun SearchScreen(
         ) {
             PinnedBarDensity {
                 val searchBarDensity = LocalDensity.current
+                val searchBlurEnabled = BlurEffectsEnabled
                 SearchTopAppBar(
                     searchState = state,
                     onQueryChange = viewModel::onQueryChange,
@@ -146,10 +147,14 @@ fun SearchScreen(
                     onTabChange = viewModel::setTab,
                     onSortMenuOpen = { sortMenuExpanded = true },
                     panelAlpha = {
-                        AppBarBlurOverlayDefaults.scrollAlpha(
-                            searchListState.topBarScrollPx(),
-                            searchBarDensity,
-                        )
+                        if (searchBlurEnabled) {
+                            AppBarBlurOverlayDefaults.scrollAlpha(
+                                searchListState.topBarScrollPx(),
+                                searchBarDensity,
+                            )
+                        } else {
+                            1f
+                        }
                     },
                     modifier = Modifier
                         .align(Alignment.TopCenter)

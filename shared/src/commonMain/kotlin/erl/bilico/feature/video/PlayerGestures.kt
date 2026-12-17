@@ -43,6 +43,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import erl.bilico.data.model.VideoChapter
+import erl.bilico.data.settings.GestureSeekMode
+import erl.bilico.data.settings.GestureStepSettings
 import erl.bilico.platform.LocalScreenConfig
 import erl.bilico.ui.components.FullscreenExitIcon
 import erl.bilico.ui.components.FullscreenIcon
@@ -87,6 +89,7 @@ internal fun PlayerGestureLayer(
     hapticEnabled: Boolean,
     volumeBrightnessEnabled: Boolean,
     fullscreenHintEnabled: Boolean,
+    stepSettings: GestureStepSettings = GestureStepSettings.Defaults,
     onTap: (Offset) -> Unit,
     onDoubleTap: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -115,6 +118,7 @@ internal fun PlayerGestureLayer(
     val currentHapticEnabled by rememberUpdatedState(hapticEnabled)
     val currentVolBrightEnabled by rememberUpdatedState(volumeBrightnessEnabled)
     val currentBrightnessController by rememberUpdatedState(LocalPlayerBrightnessController.current)
+    val currentStep by rememberUpdatedState(stepSettings.effective)
     val currentHintEnabled by rememberUpdatedState(fullscreenHintEnabled)
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnDoubleTap by rememberUpdatedState(onDoubleTap)
@@ -139,6 +143,8 @@ internal fun PlayerGestureLayer(
     var fullscreenIntent by remember { mutableIntStateOf(0) }
     /** 触发切换后短暂淡入淡出的提示：true = 进入全屏，false = 退出全屏，null = 不显示。 */
     var triggeredFullscreenHint by remember { mutableStateOf<Boolean?>(null) }
+    /** 淡出期间保留最后一次触发的文案与图标，避免置 null 后退场动画闪成「已退出全屏」。 */
+    var lastFullscreenHintEnter by remember { mutableStateOf(true) }
 
     Box(
         modifier = modifier
@@ -346,13 +352,17 @@ internal fun PlayerGestureLayer(
                             change.consume()
                             when (activeMode) {
                                 DragMode.SEEK -> {
-                                    val spanMs = minOf(currentDuration, 180_000L).coerceAtLeast(15_000L)
+                                    val spanMs = when (currentStep.seekMode) {
+                                        GestureSeekMode.SECONDS -> currentStep.seekSeconds * 1000L
+                                        GestureSeekMode.PERCENT ->
+                                            (currentDuration * currentStep.seekPercent / 100.0).toLong()
+                                    }
                                     val offsetMs = (((totalDx - baseDx) / width) * spanMs).toLong()
                                     seekPreviewMs = (seekBaseMs + offsetMs).coerceIn(0L, currentDuration)
                                 }
 
                                 DragMode.BRIGHTNESS -> {
-                                    val next = (startBrightness - (totalDy - baseDy) / (height * 0.75f))
+                                    val next = (startBrightness - (totalDy - baseDy) / (height * currentStep.brightnessPercent / 100f))
                                         .coerceIn(0.02f, 1f)
                                     levelFraction = next
                                     val controller = currentBrightnessController
@@ -369,7 +379,7 @@ internal fun PlayerGestureLayer(
                                 }
 
                                 DragMode.VOLUME -> {
-                                    val next = (startVolume - (totalDy - baseDy) / (height * 0.75f))
+                                    val next = (startVolume - (totalDy - baseDy) / (height * currentStep.volumePercent / 100f))
                                         .coerceIn(0f, 1f)
                                     levelFraction = next
                                     currentOnVolumeChange(next)
@@ -406,11 +416,17 @@ internal fun PlayerGestureLayer(
                         DragMode.FULLSCREEN -> when (fullscreenIntent) {
                             1 -> if (!currentFullscreen) {
                                 currentOnFullscreen(true)
-                                if (currentHintEnabled) triggeredFullscreenHint = true
+                                if (currentHintEnabled) {
+                                    lastFullscreenHintEnter = true
+                                    triggeredFullscreenHint = true
+                                }
                             }
                             -1 -> if (currentFullscreen) {
                                 currentOnFullscreen(false)
-                                if (currentHintEnabled) triggeredFullscreenHint = false
+                                if (currentHintEnabled) {
+                                    lastFullscreenHintEnter = false
+                                    triggeredFullscreenHint = false
+                                }
                             }
                             else -> Unit
                         }
@@ -500,7 +516,7 @@ internal fun PlayerGestureLayer(
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.Center),
             ) {
-                val isEnter = triggeredFullscreenHint == true
+                val isEnter = lastFullscreenHintEnter
                 val icon = if (isEnter) FullscreenIcon else FullscreenExitIcon
                 val text = if (isEnter) "已进入全屏" else "已退出全屏"
                 Column(

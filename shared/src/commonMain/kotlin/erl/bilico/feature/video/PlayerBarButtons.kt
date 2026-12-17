@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import erl.bilico.data.model.PlaybackEndMode
 import erl.bilico.data.model.QualityOption
 import erl.bilico.data.model.SubtitleTrack
+import erl.bilico.data.repository.CdnOption
 import erl.bilico.feature.live.PlayerSuperChatButton
 import erl.bilico.platform.LocalScreenConfig
 import erl.bilico.ui.BlurEffectsEnabled
@@ -47,8 +48,24 @@ import erl.bilico.ui.components.CouiPopupMenu
 import erl.bilico.ui.components.CouiStagePopupMenu
 import erl.bilico.ui.components.FullscreenExitIcon
 import erl.bilico.ui.components.FullscreenIcon
+import erl.bilico.ui.components.MenuAudioOnlyIcon
+import erl.bilico.ui.components.MenuCastIcon
+import erl.bilico.ui.components.MenuCdnIcon
+import erl.bilico.ui.components.MenuDetailAutoPlayIcon
+import erl.bilico.ui.components.MenuDownloadIcon
+import erl.bilico.ui.components.MenuExitAudioOnlyIcon
+import erl.bilico.ui.components.MenuLoopPlayIcon
+import erl.bilico.ui.components.MenuReportIcon
+import erl.bilico.ui.components.MenuShareIcon
+import erl.bilico.ui.components.MenuSleepTimerIcon
+import erl.bilico.ui.components.MenuStatsIcon
+import erl.bilico.ui.components.MenuSubmitSponsorIcon
+import erl.bilico.ui.components.MenuSwitchLineIcon
+import erl.bilico.ui.components.MenuTopBarSettingsIcon
 import erl.bilico.ui.components.PlayerScrim
+import erl.bilico.ui.components.SuperResolutionIcon
 import erl.bilico.ui.components.TopBarMoreIcon
+import erl.bilico.ui.components.menuIcon
 import io.github.suqi8.coui.kmp.basic.DropdownDefaults
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.PopupPositionProvider
@@ -94,6 +111,8 @@ internal fun rememberPlayerMoreMenuItems(
     onCast: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onSelectLine: (() -> Unit)? = null,
+    activeCdnId: String? = null,
+    onSelectCdn: ((String) -> Unit)? = null,
     audioOnly: Boolean = false,
     onToggleAudioOnly: (() -> Unit)? = null,
     onReportVideo: (() -> Unit)? = null,
@@ -110,6 +129,7 @@ internal fun rememberPlayerMoreMenuItems(
     val castState by rememberUpdatedState(onCast)
     val downloadState by rememberUpdatedState(onDownload)
     val selectLineState by rememberUpdatedState(onSelectLine)
+    val selectCdnState by rememberUpdatedState(onSelectCdn)
     val toggleAudioState by rememberUpdatedState(onToggleAudioOnly)
     val reportVideoState by rememberUpdatedState(onReportVideo)
     val submitSponsorState by rememberUpdatedState(onSubmitSponsor)
@@ -122,6 +142,7 @@ internal fun rememberPlayerMoreMenuItems(
     val hasCast = onCast != null
     val hasDownload = onDownload != null
     val hasSelectLine = onSelectLine != null
+    val hasSelectCdn = onSelectCdn != null
     val hasToggleAudio = onToggleAudioOnly != null
     val hasReportVideo = onReportVideo != null
     val hasSubmitSponsor = onSubmitSponsor != null
@@ -131,52 +152,167 @@ internal fun rememberPlayerMoreMenuItems(
     val hasDetailAutoPlay = onToggleDetailAutoPlay != null
     return remember(
         playbackEndMode, hasPlaybackEnd, hasShare, hasCast, hasDownload,
-        hasSelectLine, audioOnly, hasToggleAudio, hasReportVideo, hasSubmitSponsor, hasStats,
+        hasSelectLine, activeCdnId, hasSelectCdn, audioOnly, hasToggleAudio, hasReportVideo, hasSubmitSponsor, hasStats,
         hasTopBarSettings, sleepTimerSummary, hasSleepTimer, detailAutoPlay, hasDetailAutoPlay,
     ) {
         buildList {
-            if (hasSelectLine) add(CouiMenuItem(label = "切换线路", onClick = { selectLineState?.invoke() }, group = 0))
+            if (hasSelectLine) {
+                add(
+                    CouiMenuItem(
+                        label = "切换线路",
+                        icon = menuIcon(MenuSwitchLineIcon),
+                        onClick = { selectLineState?.invoke() },
+                        group = 0,
+                    ),
+                )
+            }
+            if (hasSelectCdn) {
+                val currentCdn = CdnOption.fromId(activeCdnId)
+                add(
+                    CouiMenuItem(
+                        label = "切换 CDN",
+                        icon = menuIcon(MenuCdnIcon),
+                        summary = currentCdn.label,
+                        onClick = {},
+                        group = 0,
+                        children = CdnOption.entries.map { option ->
+                            CouiMenuItem(
+                                label = option.label,
+                                selected = option == currentCdn,
+                                onClick = { selectCdnState?.invoke(option.id) },
+                            )
+                        },
+                    ),
+                )
+            }
             if (hasToggleAudio) {
                 add(
                     CouiMenuItem(
-                        label = if (audioOnly) "退出听视频（恢复画面）" else "听视频（仅音频）",
+                        label = if (audioOnly) "退出黑听（恢复画面）" else "黑听（仅听音频）",
+                        icon = menuIcon(
+                            if (audioOnly) MenuExitAudioOnlyIcon else MenuAudioOnlyIcon,
+                            selected = audioOnly,
+                        ),
                         selected = audioOnly,
                         onClick = { toggleAudioState?.invoke() },
                         group = 0,
                     ),
                 )
             }
-            if (hasCast) add(CouiMenuItem(label = "投屏", onClick = { castState?.invoke() }, group = 0))
-            if (hasDownload) add(CouiMenuItem(label = "离线缓存", onClick = { downloadState?.invoke() }, group = 0))
+            if (hasCast) {
+                add(
+                    CouiMenuItem(
+                        label = "投屏",
+                        icon = menuIcon(MenuCastIcon),
+                        onClick = { castState?.invoke() },
+                        group = 0,
+                    ),
+                )
+            }
+            if (hasDownload) {
+                add(
+                    CouiMenuItem(
+                        label = "离线缓存",
+                        icon = menuIcon(MenuDownloadIcon),
+                        onClick = { downloadState?.invoke() },
+                        group = 0,
+                    ),
+                )
+            }
             if (hasSleepTimer) {
-                add(CouiMenuItem(
-                    label = "定时关闭", summary = sleepTimerSummary,
-                    selected = !sleepTimerSummary.isNullOrBlank() && sleepTimerSummary != "未开启",
-                    onClick = { sleepTimerState?.invoke() }, group = 0,
-                ))
+                val timerSelected = !sleepTimerSummary.isNullOrBlank() && sleepTimerSummary != "未开启"
+                add(
+                    CouiMenuItem(
+                        label = "定时关闭",
+                        icon = menuIcon(MenuSleepTimerIcon, selected = timerSelected),
+                        summary = sleepTimerSummary,
+                        selected = timerSelected,
+                        onClick = { sleepTimerState?.invoke() },
+                        group = 0,
+                    ),
+                )
             }
             if (hasDetailAutoPlay) {
-                add(CouiMenuItem(
-                    label = "详情页自动播放", summary = if (detailAutoPlay) "已开启" else "已关闭",
-                    selected = detailAutoPlay, onClick = { toggleAutoPlayState?.invoke() }, group = 0,
-                ))
+                add(
+                    CouiMenuItem(
+                        label = "详情页自动播放",
+                        icon = menuIcon(MenuDetailAutoPlayIcon, selected = detailAutoPlay),
+                        summary = if (detailAutoPlay) "已开启" else "已关闭",
+                        selected = detailAutoPlay,
+                        onClick = { toggleAutoPlayState?.invoke() },
+                        group = 0,
+                    ),
+                )
             }
             if (hasPlaybackEnd) {
-                add(CouiMenuItem(
-                    label = "自动连播", summary = playbackEndMode.label, onClick = {}, group = 0,
-                    children = PlaybackEndMode.entries.map { option ->
-                        CouiMenuItem(
-                            label = option.label, selected = option == playbackEndMode,
-                            onClick = { selectModeState?.invoke(option) },
-                        )
-                    },
-                ))
+                add(
+                    CouiMenuItem(
+                        label = "自动连播",
+                        icon = menuIcon(MenuLoopPlayIcon),
+                        summary = playbackEndMode.label,
+                        onClick = {},
+                        group = 0,
+                        children = PlaybackEndMode.entries.map { option ->
+                            CouiMenuItem(
+                                label = option.label,
+                                selected = option == playbackEndMode,
+                                onClick = { selectModeState?.invoke(option) },
+                            )
+                        },
+                    ),
+                )
             }
-            if (hasShare) add(CouiMenuItem(label = "分享", onClick = { shareState?.invoke() }, group = 1))
-            if (hasSubmitSponsor) add(CouiMenuItem(label = "提交空降片段", onClick = { submitSponsorState?.invoke() }, group = 1))
-            if (hasReportVideo) add(CouiMenuItem(label = "举报视频", onClick = { reportVideoState?.invoke() }, group = 1))
-            if (hasTopBarSettings) add(CouiMenuItem(label = "顶栏设置", onClick = { topBarSettingsState?.invoke() }, group = 2))
-            if (hasStats) add(CouiMenuItem(label = "视频信息统计", onClick = { statsState?.invoke() }, group = 2))
+            if (hasShare) {
+                add(
+                    CouiMenuItem(
+                        label = "分享",
+                        icon = menuIcon(MenuShareIcon),
+                        onClick = { shareState?.invoke() },
+                        group = 1,
+                    ),
+                )
+            }
+            if (hasSubmitSponsor) {
+                add(
+                    CouiMenuItem(
+                        label = "提交空降片段",
+                        icon = menuIcon(MenuSubmitSponsorIcon),
+                        onClick = { submitSponsorState?.invoke() },
+                        group = 1,
+                    ),
+                )
+            }
+            if (hasReportVideo) {
+                add(
+                    CouiMenuItem(
+                        label = "举报视频",
+                        icon = menuIcon(MenuReportIcon, alert = true),
+                        alert = true,
+                        onClick = { reportVideoState?.invoke() },
+                        group = 1,
+                    ),
+                )
+            }
+            if (hasTopBarSettings) {
+                add(
+                    CouiMenuItem(
+                        label = "顶栏设置",
+                        icon = menuIcon(MenuTopBarSettingsIcon),
+                        onClick = { topBarSettingsState?.invoke() },
+                        group = 2,
+                    ),
+                )
+            }
+            if (hasStats) {
+                add(
+                    CouiMenuItem(
+                        label = "视频信息统计",
+                        icon = menuIcon(MenuStatsIcon),
+                        onClick = { statsState?.invoke() },
+                        group = 2,
+                    ),
+                )
+            }
         }
     }
 }
@@ -190,6 +326,8 @@ internal fun PlayerMoreMenu(
     onCast: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onSelectLine: (() -> Unit)? = null,
+    activeCdnId: String? = null,
+    onSelectCdn: ((String) -> Unit)? = null,
     audioOnly: Boolean = false,
     onToggleAudioOnly: (() -> Unit)? = null,
     onReportVideo: (() -> Unit)? = null,
@@ -204,7 +342,7 @@ internal fun PlayerMoreMenu(
     var expanded by remember { mutableStateOf(false) }
     val items = rememberPlayerMoreMenuItems(
         playbackEndMode, onSelectPlaybackEndMode, onShare, onCast, onDownload,
-        onSelectLine, audioOnly, onToggleAudioOnly, onReportVideo, onSubmitSponsor, onShowStats,
+        onSelectLine, activeCdnId, onSelectCdn, audioOnly, onToggleAudioOnly, onReportVideo, onSubmitSponsor, onShowStats,
         onOpenTopBarSettings, sleepTimerSummary, onOpenSleepTimer, detailAutoPlay, onToggleDetailAutoPlay,
     )
     Box {
@@ -383,13 +521,16 @@ internal fun PlayerBottomMenuControl(
     }
 }
 
-internal enum class PlayerPopupMenu { NONE, MORE, EPISODES, SPEED, QUALITY, SUBTITLE }
+internal enum class PlayerPopupMenu { NONE, MORE, EPISODES, SPEED, QUALITY, SUBTITLE, SUPER_RESOLUTION }
 
 @Composable
 internal fun RowScope.PlayerBottomTrailingControls(
     subtitleLabel: String?,
     speed: Float,
     qualityLabel: String?,
+    superResolutionEnabled: Boolean = false,
+    superResolutionActive: Boolean = false,
+    superResolutionModeLabel: String = "关闭",
     fullscreen: Boolean,
     liveMode: Boolean = false,
     onSelectLine: (() -> Unit)? = null,
@@ -403,12 +544,14 @@ internal fun RowScope.PlayerBottomTrailingControls(
     episodesMenuItems: List<CouiMenuItem>,
     speedMenuItems: List<CouiMenuItem>,
     qualityMenuItems: List<CouiMenuItem>,
+    superResolutionMenuItems: List<CouiMenuItem> = emptyList(),
     subtitleMenuItems: List<CouiMenuItem>,
     stageCoords: () -> LayoutCoordinates?,
     onEpisodesEndChange: (Dp) -> Unit,
     onSubtitleEndChange: (Dp) -> Unit,
     onSpeedEndChange: (Dp) -> Unit,
     onQualityEndChange: (Dp) -> Unit,
+    onSuperResolutionEndChange: (Dp) -> Unit = {},
     onToggleFullscreen: () -> Unit,
 ) {
     val labelPaddingH = if (fullscreen) 8.dp else 4.dp
@@ -483,6 +626,39 @@ internal fun RowScope.PlayerBottomTrailingControls(
         modifier = Modifier.padding(start = wideGap),
         horizontalPadding = labelPaddingH,
     )
+    if (superResolutionEnabled) {
+        val density = LocalDensity.current
+        Box(
+            modifier = Modifier.onGloballyPositioned { coords ->
+                val stage = stageCoords() ?: return@onGloballyPositioned
+                if (stage.isAttached && coords.isAttached) {
+                    val box = stage.localBoundingBoxOf(coords)
+                    onSuperResolutionEndChange(with(density) { (stage.size.width - box.right).coerceAtLeast(0f).toDp() })
+                }
+            },
+        ) {
+            PlayerIconButton(
+                icon = SuperResolutionIcon,
+                label = "视频超分 $superResolutionModeLabel",
+                onClick = { onOpenMenu(PlayerPopupMenu.SUPER_RESOLUTION) },
+                tint = if (activeMenu == PlayerPopupMenu.SUPER_RESOLUTION || superResolutionActive) {
+                    COUITheme.colorScheme.primary
+                } else {
+                    Color.White
+                },
+                buttonSize = if (fullscreen) 40.dp else 36.dp,
+                iconPadding = if (fullscreen) 9.dp else 7.dp,
+            )
+            if (!fullscreen) {
+                CouiPopupMenu(
+                    show = activeMenu == PlayerPopupMenu.SUPER_RESOLUTION,
+                    onDismiss = onDismissMenu,
+                    items = superResolutionMenuItems,
+                    alignment = PopupPositionProvider.Align.End,
+                )
+            }
+        }
+    }
     PlayerIconButton(
         icon = if (fullscreen) FullscreenExitIcon else FullscreenIcon,
         label = if (fullscreen) "退出全屏" else "全屏",
@@ -509,6 +685,8 @@ internal fun PlayerStagePopupMenus(
     onCast: (() -> Unit)? = null,
     onDownload: (() -> Unit)? = null,
     onSelectLine: (() -> Unit)? = null,
+    activeCdnId: String? = null,
+    onSelectCdn: ((String) -> Unit)? = null,
     audioOnly: Boolean = false,
     onToggleAudioOnly: (() -> Unit)? = null,
     onReportVideo: (() -> Unit)? = null,
@@ -523,10 +701,12 @@ internal fun PlayerStagePopupMenus(
     speedMenuItems: List<CouiMenuItem>,
     qualityMenuItems: List<CouiMenuItem>,
     subtitleMenuItems: List<CouiMenuItem>,
+    superResolutionMenuItems: List<CouiMenuItem> = emptyList(),
     episodesEndMargin: Dp,
     speedEndMargin: Dp,
     qualityEndMargin: Dp,
     subtitleEndMargin: Dp,
+    superResolutionEndMargin: Dp = 64.dp,
     speedLocked: Boolean,
     onToggleSpeedLock: () -> Unit,
 ) {
@@ -539,6 +719,7 @@ internal fun PlayerStagePopupMenus(
             onCast = onCast?.let { open -> { onHideControls(); open() } },
             onDownload = onDownload?.let { open -> { onHideControls(); open() } },
             onSelectLine = onSelectLine?.let { open -> { onHideControls(); open() } },
+            activeCdnId = activeCdnId, onSelectCdn = onSelectCdn,
             audioOnly = audioOnly, onToggleAudioOnly = onToggleAudioOnly,
             onReportVideo = onReportVideo?.let { open -> { onHideControls(); open() } },
             onSubmitSponsor = onSubmitSponsor?.let { open -> { onHideControls(); open() } },
@@ -564,7 +745,8 @@ internal fun PlayerStagePopupMenus(
         val bottomMenuShown = activeMenu == PlayerPopupMenu.EPISODES ||
             activeMenu == PlayerPopupMenu.SPEED ||
             activeMenu == PlayerPopupMenu.QUALITY ||
-            activeMenu == PlayerPopupMenu.SUBTITLE
+            activeMenu == PlayerPopupMenu.SUBTITLE ||
+            activeMenu == PlayerPopupMenu.SUPER_RESOLUTION
         val shownMenu = if (bottomMenuShown) activeMenu else lastBottomMenu
         CouiStagePopupMenu(
             show = bottomMenuShown,
@@ -573,6 +755,7 @@ internal fun PlayerStagePopupMenus(
                 PlayerPopupMenu.EPISODES -> episodesMenuItems
                 PlayerPopupMenu.SPEED -> speedMenuItems
                 PlayerPopupMenu.QUALITY -> qualityMenuItems
+                PlayerPopupMenu.SUPER_RESOLUTION -> superResolutionMenuItems
                 else -> subtitleMenuItems
             },
             alignment = Alignment.BottomEnd,
@@ -582,6 +765,7 @@ internal fun PlayerStagePopupMenus(
                 PlayerPopupMenu.EPISODES -> episodesEndMargin
                 PlayerPopupMenu.SPEED -> speedEndMargin
                 PlayerPopupMenu.QUALITY -> qualityEndMargin
+                PlayerPopupMenu.SUPER_RESOLUTION -> superResolutionEndMargin
                 else -> subtitleEndMargin
             },
             headerContent = if (shownMenu == PlayerPopupMenu.SPEED) {

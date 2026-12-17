@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import erl.bilico.data.model.FeedVideo
 import erl.bilico.data.model.PlaybackSource
 import erl.bilico.data.model.VideoDetail
+import erl.bilico.data.repository.CdnOption
 import erl.bilico.data.repository.DownloadRepository
 import erl.bilico.data.repository.HeartbeatReporter
 import erl.bilico.data.repository.InteractionRepository
@@ -24,6 +25,7 @@ data class VideoUiState(
     val detail: VideoDetail? = null,
     val related: List<FeedVideo> = emptyList(),
     val isLoading: Boolean = true,
+    val isRelatedLoading: Boolean = false,
     val error: String? = null,
     val source: PlaybackSource? = null,
     val isPlaybackLoading: Boolean = false,
@@ -66,7 +68,11 @@ class VideoViewModel(
     private var offline: Boolean = offline
 
     private val _state = MutableStateFlow(
-        VideoUiState(resumePositionMs = this.startPositionMs, offlineMode = offline),
+        VideoUiState(
+            isRelatedLoading = !offline,
+            resumePositionMs = this.startPositionMs,
+            offlineMode = offline,
+        ),
     )
     val state: StateFlow<VideoUiState> = _state.asStateFlow()
 
@@ -76,6 +82,7 @@ class VideoViewModel(
     val currentBvid: String get() = bvid
 
     private var loadJob: Job? = null
+    private var relatedJob: Job? = null
     private var playbackJob: Job? = null
     private var startTs = 0L
     private var lastHeartbeatAt = 0L
@@ -138,6 +145,7 @@ class VideoViewModel(
         this.startPositionMs = start
         this.offline = offline
         loadJob?.cancel()
+        relatedJob?.cancel()
         playbackJob?.cancel()
         startTs = 0L
         lastHeartbeatAt = 0L
@@ -147,6 +155,7 @@ class VideoViewModel(
             _state.value = cachedState.copy(
                 source = null,
                 isLoading = false,
+                isRelatedLoading = false,
                 error = null,
                 isPlaybackLoading = true,
                 playbackError = null,
@@ -163,20 +172,29 @@ class VideoViewModel(
             )
             return
         }
-        _state.value = VideoUiState(resumePositionMs = start, offlineMode = offline)
+        _state.value = VideoUiState(
+            isRelatedLoading = !offline,
+            resumePositionMs = start,
+            offlineMode = offline,
+        )
         load()
     }
 
     fun load() {
         loadJob?.cancel()
+        relatedJob?.cancel()
+        if (!offline) {
+            loadRelated()
+        }
         loadJob = viewModelScope.launch {
-            _state.update { it.copy(isLoading = true, error = null) }
+            _state.update { it.copy(isLoading = true, isRelatedLoading = !offline, error = null) }
             val resolved = resolveVideoDetail(bvid, offline, repository, downloads)
             if (resolved.detail != null) {
                 applyLoadedDetail(resolved.detail, fromOffline = resolved.fromOffline)
                 resolved.notice?.let { msg -> _state.update { it.copy(message = msg) } }
             } else {
-                _state.update { it.copy(isLoading = false, error = resolved.error) }
+                relatedJob?.cancel()
+                _state.update { it.copy(isLoading = false, isRelatedLoading = false, error = resolved.error) }
             }
         }
     }
@@ -185,10 +203,14 @@ class VideoViewModel(
         val targetCid = initialCid.takeIf { cid -> cid > 0L && detail.pages.any { it.cid == cid } }
             ?: detail.cid
         val index = detail.pages.indexOfFirst { it.cid == targetCid }.coerceAtLeast(0)
+        if (fromOffline) {
+            relatedJob?.cancel()
+        }
         _state.update {
             it.copy(
                 detail = detail,
                 isLoading = false,
+                isRelatedLoading = if (fromOffline) false else it.isRelatedLoading,
                 selectedCid = targetCid,
                 selectedPartIndex = index,
                 offlineMode = fromOffline,
@@ -197,7 +219,9 @@ class VideoViewModel(
         if (!fromOffline) {
             interactionDelegate.loadRelation(detail.aid, detail.upMid)
             interactionDelegate.loadUpFollowers(detail.upMid)
-            loadRelated()
+            if (relatedJob == null && _state.value.related.isEmpty()) {
+                loadRelated()
+            }
         }
         loadPlayback(qn = settings.defaultQuality.value, cid = targetCid, notifyDowngrade = false)
     }
@@ -301,9 +325,58 @@ class VideoViewModel(
         )
     }
 
+    /**
+     * 播放卡顿时手动换一条 CDN 镜像：按固定顺序轮换并重新取流，位置保持不变。
+     * 只影响这一次播放，不修改用户设置的默认线路。
+     */
+    fun switchPlaybackCdn(positionMs: Long) {
+        val current = _state.value
+        if (current.offlineMode || current.selectedCid <= 0L || current.source == null) return
+        val next = nextCdnOption(settings.cdnOption.value)
+        loadPlayback(
+            qn = current.requestedQuality,
+            cid = current.selectedCid,
+            notifyDowngrade = false,
+            positionMs = positionMs.coerceAtLeast(0L),
+            cdnOptionId = next.id,
+        )
+    }
+
+    /** 在播放器菜单中显式切换播放线路：保存设置并立即按当前进度重取流。 */
+    fun selectCdn(cdnId: String, positionMs: Long) {
+        val current = _state.value
+        if (current.offlineMode || current.selectedCid <= 0L) return
+        val option = CdnOption.fromId(cdnId)
+        val previousId = settings.cdnOption.value
+        settings.setCdnOption(option.id)
+        if (option.id == previousId &&
+            current.source != null &&
+            current.playbackError == null &&
+            !current.isPlaybackLoading
+        ) {
+            return
+        }
+        loadPlayback(
+            qn = current.requestedQuality,
+            cid = current.selectedCid,
+            notifyDowngrade = false,
+            positionMs = positionMs.coerceAtLeast(0L),
+            cdnOptionId = option.id,
+        )
+        _state.update { it.copy(message = "已切换线路：${option.label}") }
+    }
+
     fun markPlaybackStarted() {
         startTs = currentTimeMillis() / 1000
         lastHeartbeatAt = 0L
+    }
+
+    fun preserveResumePosition(positionMs: Long) {
+        val pos = positionMs.coerceAtLeast(0L)
+        if (pos > 0L) {
+            initialResumeSettled = true
+            _state.update { it.copy(resumePositionMs = pos) }
+        }
     }
 
     /** 界面每 500ms 调一次，内部按 15 秒节流。 */
@@ -376,6 +449,7 @@ class VideoViewModel(
         cid: Long,
         notifyDowngrade: Boolean,
         positionMs: Long = _state.value.resumePositionMs,
+        cdnOptionId: String? = null,
     ) {
         if (cid <= 0) return
         playbackJob?.cancel()
@@ -394,7 +468,7 @@ class VideoViewModel(
                 qn = qn,
                 offlineMode = _state.value.offlineMode,
                 notifyDowngrade = notifyDowngrade,
-                cdnOptionId = settings.cdnOption.value,
+                cdnOptionId = cdnOptionId ?: settings.cdnOption.value,
                 repository = repository,
                 downloads = downloads,
             )
@@ -414,13 +488,34 @@ class VideoViewModel(
     }
 
     private fun loadRelated() {
-        viewModelScope.launch {
+        relatedJob?.cancel()
+        _state.update { it.copy(isRelatedLoading = true) }
+        relatedJob = viewModelScope.launch {
             repository.related(bvid)
-                .onSuccess { items -> _state.update { it.copy(related = items) } }
+                .onSuccess { items -> _state.update { it.copy(related = items, isRelatedLoading = false) } }
+                .onFailure { _state.update { it.copy(isRelatedLoading = false) } }
         }
     }
 
     private companion object {
         const val HEARTBEAT_INTERVAL_MS = 15_000L
+
+        /** 换线时轮换的镜像顺序：都指向普通 CDN 节点，避开自动选择里的 PCDN。 */
+        val CDN_ROTATION = listOf(
+            CdnOption.Coso1,
+            CdnOption.Ali,
+            CdnOption.Cos,
+            CdnOption.Hw,
+            CdnOption.Alib,
+            CdnOption.Hwb,
+            CdnOption.AliOv,
+            CdnOption.HwOv,
+            CdnOption.CosOv,
+        )
+
+        fun nextCdnOption(currentId: String): CdnOption {
+            val index = CDN_ROTATION.indexOfFirst { it.id == currentId }
+            return CDN_ROTATION[(index + 1) % CDN_ROTATION.size]
+        }
     }
 }

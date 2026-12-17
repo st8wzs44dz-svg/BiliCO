@@ -67,6 +67,9 @@ internal fun BoxScope.PlayerBottomChrome(
     subtitleLabel: String?,
     speed: Float,
     qualityLabel: String?,
+    superResolutionEnabled: Boolean = false,
+    superResolutionActive: Boolean = false,
+    superResolutionModeLabel: String = "关闭",
     onSelectLine: (() -> Unit)?,
     onSuperChatsClick: (() -> Unit)?,
     superChatCount: Int,
@@ -78,12 +81,14 @@ internal fun BoxScope.PlayerBottomChrome(
     episodesMenuItems: List<CouiMenuItem>,
     speedMenuItems: List<CouiMenuItem>,
     qualityMenuItems: List<CouiMenuItem>,
+    superResolutionMenuItems: List<CouiMenuItem> = emptyList(),
     subtitleMenuItems: List<CouiMenuItem>,
     stageCoords: () -> LayoutCoordinates?,
     onEpisodesEndChange: (Dp) -> Unit,
     onSubtitleEndChange: (Dp) -> Unit,
     onSpeedEndChange: (Dp) -> Unit,
     onQualityEndChange: (Dp) -> Unit,
+    onSuperResolutionEndChange: (Dp) -> Unit = {},
     onToggleFullscreen: () -> Unit,
 ) {
     AnimatedVisibility(
@@ -107,7 +112,13 @@ internal fun BoxScope.PlayerBottomChrome(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
-                .then(if (LocalStageSplitLandscape.current) Modifier.navigationBarsPadding() else Modifier)
+                .then(
+                    if (LocalStageSplitLandscape.current && !LocalStageSplitHasBelowContent.current) {
+                        Modifier.navigationBarsPadding()
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(horizontal = horizontalBarPad, vertical = 6.dp),
         ) {
             val currentPosMs = positionMsProvider?.invoke() ?: positionMs
@@ -191,6 +202,9 @@ internal fun BoxScope.PlayerBottomChrome(
                     subtitleLabel = subtitleLabel,
                     speed = speed,
                     qualityLabel = qualityLabel,
+                    superResolutionEnabled = superResolutionEnabled,
+                    superResolutionActive = superResolutionActive,
+                    superResolutionModeLabel = superResolutionModeLabel,
                     fullscreen = fullscreen,
                     liveMode = liveMode,
                     onSelectLine = onSelectLine,
@@ -204,12 +218,14 @@ internal fun BoxScope.PlayerBottomChrome(
                     episodesMenuItems = episodesMenuItems,
                     speedMenuItems = speedMenuItems,
                     qualityMenuItems = qualityMenuItems,
+                    superResolutionMenuItems = superResolutionMenuItems,
                     subtitleMenuItems = subtitleMenuItems,
                     stageCoords = stageCoords,
                     onEpisodesEndChange = onEpisodesEndChange,
                     onSubtitleEndChange = onSubtitleEndChange,
                     onSpeedEndChange = onSpeedEndChange,
                     onQualityEndChange = onQualityEndChange,
+                    onSuperResolutionEndChange = onSuperResolutionEndChange,
                     onToggleFullscreen = onToggleFullscreen,
                 )
             }

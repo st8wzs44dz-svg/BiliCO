@@ -2,6 +2,8 @@ package erl.bilico.data.repository
 
 import erl.bilico.platform.currentTimeMillis
 import erl.bilico.data.model.AppFeedItem
+import erl.bilico.data.model.AppFeedReason
+import erl.bilico.data.model.BaseResponse
 import erl.bilico.data.model.FeedDislikeReason
 import erl.bilico.data.model.FeedVideo
 import erl.bilico.data.model.RecommendItem
@@ -16,9 +18,21 @@ import erl.bilico.data.session.SessionRepository
 import erl.bilico.data.settings.FeedPreferences
 import erl.bilico.data.settings.SettingsRepository
 import erl.bilico.data.util.Formatters
+import erl.bilico.data.util.VideoAspectCache
+import erl.bilico.data.util.parseStoryUriAspect
 import erl.bilico.platform.ioDispatcher
+import erl.bilico.platform.logWarn
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import erl.bilico.platform.SynchronizedMap
 import kotlin.concurrent.Volatile
 
@@ -30,6 +44,7 @@ class FeedRepository(
     private val cookies: CookieStore,
     private val tokenRefresh: TokenRefreshHelper,
     private val settings: SettingsRepository,
+    private val blocks: BlockRepository,
 ) {
     data class FeedUpProfile(
         val face: String,
@@ -37,8 +52,8 @@ class FeedRepository(
     )
 
     private val upProfileCache = SynchronizedMap<Long, FeedUpProfile>()
-    private val upProfilePending = SynchronizedMap<Long, Boolean>()
-    private val upProfileUnavailable = SynchronizedMap<Long, Long>()
+    private val upProfileCooldown = FetchCooldown<Long>(UNAVAILABLE_RETRY_MS, MAX_PROFILE_CACHE_SIZE)
+    private val videoAspectCooldown = FetchCooldown<String>(UNAVAILABLE_RETRY_MS, MAX_PROFILE_CACHE_SIZE)
 
     @Volatile
     private var appFeedCursorIdx: Long = 0L
@@ -46,28 +61,59 @@ class FeedRepository(
     /**
      * 首页推荐：根据设置选择「App 端推荐」或「网页端推荐」。
      * App 端推荐附带每张卡片的「我不想看 / 反馈」动态理由，异常或空数据时自动回退 Web 端 `rcmd`。
-     * [count] 非空时按目标条数拉取（用于下拉刷新控制单次拉取数量）。
+     * [count] 非空时按目标条数拉取（用于下拉刷新控制单次拉取数量），
+     * 并在拉取阶段先扣除已展示视频与屏蔽规则后再继续补足。
      */
-    suspend fun recommend(page: Int, count: Int? = null): Result<List<FeedVideo>> = withContext(ioDispatcher) {
+    suspend fun recommend(
+        page: Int,
+        count: Int? = null,
+        excludeBvids: Set<String> = emptySet(),
+    ): Result<List<FeedVideo>> = withContext(ioDispatcher) {
         runCatching {
             settings.loaded.first { it }
+            blocks.localLoaded.first { it }
             buvid.ensure()
-            if (settings.feedSource.value == 1) {
-                return@runCatching fetchWebRecommend(page, count)
+            val blockSnapshot = blocks.snapshot.value
+            val shouldInclude: (FeedVideo) -> Boolean = { video ->
+                video.bvid !in excludeBvids && blockSnapshot.shouldShowFeedVideo(video)
             }
-            val appItems = runCatching { fetchAppRecommend(page, count) }.getOrNull().orEmpty()
-            if (appItems.isNotEmpty()) return@runCatching appItems
-            fetchWebRecommend(page, count)
+            val targetCount = count?.coerceIn(1, FeedPreferences.MAX_REFRESH_COUNT)
+            val accessKey = session.readTokens().first
+            // 网页扫码登录只提供 Cookie，App 推荐接口需要 access_key 才能绑定到同一账号。
+            // 没有 access_key 时继续请求 App 接口会得到匿名推荐，和网页端兴趣完全脱节。
+            if (settings.feedSource.value == 1 || accessKey.isNullOrBlank()) {
+                return@runCatching fetchWebRecommend(page, targetCount, shouldInclude)
+            }
+            val appItems = runCatching { fetchAppRecommend(page, targetCount, shouldInclude) }.getOrNull().orEmpty()
+            if (appItems.isEmpty()) {
+                return@runCatching fetchWebRecommend(page, targetCount, shouldInclude)
+            }
+            if (targetCount == null || appItems.size >= targetCount) {
+                return@runCatching appItems
+            }
+            val appBvids = appItems.mapTo(HashSet()) { it.bvid }
+            val topUp = runCatching {
+                fetchWebRecommend(
+                    page = page,
+                    targetCount = targetCount - appItems.size,
+                    shouldInclude = { video -> video.bvid !in appBvids && shouldInclude(video) },
+                )
+            }.getOrNull().orEmpty()
+            (appItems + topUp).take(targetCount)
         }
     }
 
-    private suspend fun fetchAppRecommend(page: Int, count: Int?): List<FeedVideo> {
+    private suspend fun fetchAppRecommend(
+        page: Int,
+        targetCount: Int?,
+        shouldInclude: (FeedVideo) -> Boolean,
+    ): List<FeedVideo> {
         val accessKey = session.readTokens().first
-        val targetCount = count?.coerceIn(1, FeedPreferences.MAX_REFRESH_COUNT)
-        val maxRequests = if (targetCount == null) 1 else MAX_APP_BATCH_REQUESTS
+        val maxRequests = if (targetCount == null) MAX_LOAD_MORE_RETRIES else MAX_APP_BATCH_REQUESTS
         val collected = ArrayList<FeedVideo>(targetCount ?: 12)
         val seenBvids = HashSet<String>()
         var cursorIdx = if (page <= 1) 0L else appFeedCursorIdx
+        var emptyYieldStreak = 0
 
         for (attempt in 0 until maxRequests) {
             val isInitialPull = page <= 1 && attempt == 0
@@ -121,6 +167,7 @@ class FeedRepository(
             val nextIdx = rawItems.lastOrNull { it.idx > 0L }?.idx
             if (nextIdx != null) cursorIdx = nextIdx
 
+            val beforeCount = collected.size
             val includePromoted = settings.promotionBadgeEnabled.value
             rawItems.asSequence()
                 .filter { item ->
@@ -128,17 +175,27 @@ class FeedRepository(
                     if (item.adInfo != null) {
                         includePromoted
                     } else {
-                        item.cardGoto == "av" || item.goto == "av"
+                        item.cardGoto == "av" ||
+                            item.goto == "av" ||
+                            item.cardGoto == "vertical_av" ||
+                            item.goto == "vertical_av"
                     }
                 }
                 .mapNotNull { it.toFeedVideo() }
+                .filter(shouldInclude)
                 .forEach { video ->
                     if (seenBvids.add(video.bvid)) collected += video
                 }
 
-            if (targetCount == null || collected.size >= targetCount || rawItems.isEmpty()) {
-                break
+            if (collected.size == beforeCount) {
+                emptyYieldStreak++
+            } else {
+                emptyYieldStreak = 0
             }
+
+            if (targetCount == null && collected.isNotEmpty()) break
+            if (targetCount != null && collected.size >= targetCount) break
+            if (rawItems.isEmpty() || emptyYieldStreak >= MAX_EMPTY_YIELD_STREAK) break
         }
         if (cursorIdx > 0L) appFeedCursorIdx = cursorIdx
 
@@ -164,20 +221,6 @@ class FeedRepository(
         upProfileCache[mid] = profile
     }
 
-    private fun isUpProfileCoolingDown(mid: Long): Boolean {
-        val retryAt = upProfileUnavailable[mid] ?: return false
-        if (currentTimeMillis() < retryAt) return true
-        upProfileUnavailable.remove(mid)
-        return false
-    }
-
-    private fun markUpProfileUnavailable(mids: Collection<Long>) {
-        if (mids.isEmpty()) return
-        if (upProfileUnavailable.size() > MAX_PROFILE_CACHE_SIZE) upProfileUnavailable.clear()
-        val retryAt = currentTimeMillis() + UNAVAILABLE_RETRY_MS
-        mids.forEach { upProfileUnavailable[it] = retryAt }
-    }
-
     /**
      * App 端双列卡片（small_cover_v2）不下发 UP 主头像。
      * 供 ViewModel 在卡片展示后异步批量拉取缺失的头像与认证角标，失败时静默兜底不影响推荐流。
@@ -187,14 +230,7 @@ class FeedRepository(
             val distinctMids = mids.asSequence().filter { it > 0L }.distinct().toList()
             if (distinctMids.isEmpty()) return@withContext emptyMap()
             // 冷却期内或别人正在请求的直接跳过，只认领自己负责的那部分。
-            val claimed = distinctMids.filter {
-                if (cachedUpProfile(it) != null || isUpProfileCoolingDown(it) || upProfilePending.containsKey(it)) {
-                    false
-                } else {
-                    upProfilePending[it] = true
-                    true
-                }
-            }
+            val claimed = upProfileCooldown.claim(distinctMids) { cachedUpProfile(it) != null }
             try {
                 claimed.chunked(PROFILE_BATCH_SIZE).forEach { chunk ->
                     val data = runCatching {
@@ -217,10 +253,10 @@ class FeedRepository(
                             resolved += mid
                         }
                     }
-                    markUpProfileUnavailable(chunk.filterNot { it in resolved })
+                    upProfileCooldown.markUnavailable(chunk.filterNot { it in resolved })
                 }
             } finally {
-                claimed.forEach { upProfilePending.remove(it) }
+                upProfileCooldown.release(claimed)
             }
             buildMap {
                 distinctMids.forEach { mid ->
@@ -229,34 +265,122 @@ class FeedRepository(
             }
         }
 
-    private suspend fun fetchWebRecommend(page: Int, count: Int?): List<FeedVideo> {
-        val keys = wbi.getKeys()
-        val index = page.coerceAtLeast(1).toString()
-        val pageSize = (count ?: DEFAULT_WEB_PAGE_SIZE).coerceIn(1, FeedPreferences.MAX_REFRESH_COUNT)
-        val params = mapOf(
-            "ps" to pageSize.toString(),
-            "fresh_idx" to index,
-            "fresh_idx_1h" to index,
-            "feed_version" to "V8",
-            "fresh_type" to "3",
-            "homepage_ver" to "1",
-            "web_location" to "1430650",
-        )
-        val response = api.recommend(WbiUtils.sign(params, keys.first, keys.second))
-        if (response.code != 0) {
-            error(response.message.ifBlank { "推荐加载失败(${response.code})" })
-        }
-        val includePromoted = settings.promotionBadgeEnabled.value
-        return response.data?.item.orEmpty()
-            .filter { item ->
-                if (item.businessInfo != null) {
-                    includePromoted
-                } else {
-                    item.goto == "av" || item.goto.isNullOrBlank()
+    /**
+     * Web/App 推荐列表接口大多不下发视频 `dimension`，
+     * 通过轻量的 `x/player/pagelist` 后台补齐宽高比并写入 [VideoAspectCache]，
+     * 让推荐卡片右上角竖屏标识与进入播放页时的初始方向都可即时生效。
+     */
+    suspend fun fetchMissingVideoAspects(bvids: Collection<String>): Map<String, Float> =
+        withContext(ioDispatcher) {
+            val distinctBvids = bvids.asSequence().filter { it.isNotBlank() }.distinct().toList()
+            if (distinctBvids.isEmpty()) return@withContext emptyMap()
+            val claimed = videoAspectCooldown.claim(distinctBvids) { VideoAspectCache.resolve(it) > 0f }
+            if (claimed.isNotEmpty()) {
+                val gate = Semaphore(ASPECT_FETCH_CONCURRENCY)
+                val unresolved = ArrayList<String>()
+                try {
+                    val fetched = coroutineScope {
+                        claimed.map { bvid ->
+                            async {
+                                gate.withPermit {
+                                    val aspect = runCatching {
+                                        val resp = api.pagelist(bvid)
+                                        if (resp.code == 0) {
+                                            resp.data.orEmpty().firstNotNullOfOrNull { page ->
+                                                page.dimension?.aspectRatio()?.takeIf { it > 0f }
+                                            } ?: 0f
+                                        } else {
+                                            0f
+                                        }
+                                    }.getOrDefault(0f)
+                                    bvid to aspect
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    fetched.forEach { (bvid, aspect) ->
+                        if (aspect > 0f) {
+                            VideoAspectCache.record(bvid, aspect)
+                        } else {
+                            unresolved += bvid
+                        }
+                    }
+                    videoAspectCooldown.markUnavailable(unresolved)
+                } finally {
+                    videoAspectCooldown.release(claimed)
                 }
             }
-            .mapNotNull { it.toFeedVideo() }
-            .take(pageSize)
+            buildMap {
+                distinctBvids.forEach { bvid ->
+                    val aspect = VideoAspectCache.resolve(bvid)
+                    if (aspect > 0f) put(bvid, aspect)
+                }
+            }
+        }
+
+    private suspend fun fetchWebRecommend(
+        page: Int,
+        targetCount: Int?,
+        shouldInclude: (FeedVideo) -> Boolean,
+    ): List<FeedVideo> {
+        val keys = wbi.getKeys()
+        val maxRequests = if (targetCount == null) MAX_LOAD_MORE_RETRIES else MAX_WEB_BATCH_REQUESTS
+        val collected = ArrayList<FeedVideo>(targetCount ?: DEFAULT_WEB_PAGE_SIZE)
+        val seenBvids = HashSet<String>()
+        val includePromoted = settings.promotionBadgeEnabled.value
+        var emptyYieldStreak = 0
+
+        for (attempt in 0 until maxRequests) {
+            val remaining = targetCount?.let { (it - collected.size).coerceAtLeast(1) }
+            val pageSize = when {
+                remaining == null -> DEFAULT_WEB_PAGE_SIZE
+                attempt == 0 -> remaining
+                else -> maxOf(remaining * 2, MIN_WEB_TOPUP_SIZE).coerceAtMost(FeedPreferences.MAX_REFRESH_COUNT)
+            }
+            val index = (page + attempt).coerceAtLeast(1).toString()
+            val params = mapOf(
+                "ps" to pageSize.toString(),
+                "fresh_idx" to index,
+                "fresh_idx_1h" to index,
+                "feed_version" to "V8",
+                "fresh_type" to "3",
+                "homepage_ver" to "1",
+                "web_location" to "1430650",
+            )
+            val response = api.recommend(WbiUtils.sign(params, keys.first, keys.second))
+            if (response.code != 0) {
+                if (attempt == 0) {
+                    error(response.message.ifBlank { "推荐加载失败(${response.code})" })
+                }
+                break
+            }
+            val rawItems = response.data?.item.orEmpty()
+            val beforeCount = collected.size
+            rawItems.asSequence()
+                .filter { item ->
+                    if (item.businessInfo != null) {
+                        includePromoted
+                    } else {
+                        item.goto == "av" || item.goto == "vertical_av" || item.goto.isNullOrBlank()
+                    }
+                }
+                .mapNotNull { it.toFeedVideo() }
+                .filter(shouldInclude)
+                .forEach { video ->
+                    if (seenBvids.add(video.bvid)) collected += video
+                }
+
+            if (collected.size == beforeCount) {
+                emptyYieldStreak++
+            } else {
+                emptyYieldStreak = 0
+            }
+
+            if (targetCount == null && collected.isNotEmpty()) break
+            if (targetCount != null && collected.size >= targetCount) break
+            if (rawItems.isEmpty() || emptyYieldStreak >= MAX_EMPTY_YIELD_STREAK) break
+        }
+        return if (targetCount != null) collected.take(targetCount) else collected
     }
 
     /** 提交推荐卡片「我不想看 / 反馈」到 B 站服务器（`app.bilibili.com/x/feed/dislike`）。 */
@@ -274,26 +398,52 @@ class FeedRepository(
             require(targetId > 0L) { "无效视频 ID" }
             val goto = video.cardGoto.ifBlank { "av" }
 
-            suspend fun submitWith(accessKey: String) = api.appFeedDislike(
-                AppSignUtils.signForTvApi(
-                    buildMap {
-                        put("goto", goto)
-                        put("id", targetId.toString())
-                        put("access_key", accessKey)
-                        put("build", APP_BUILD)
-                        put("mobi_app", "android")
-                        put("ts", AppSignUtils.getTimestamp().toString())
-                        if (reason.isFeedback) {
-                            put("feedback_id", reason.id.toString())
-                        } else {
-                            put("reason_id", reason.id.toString())
+            val baseParams = buildMap {
+                put("goto", goto)
+                put("id", targetId.toString())
+                put("build", APP_BUILD)
+                put("mobi_app", "android")
+                put("platform", "android")
+                put("ts", AppSignUtils.getTimestamp().toString())
+                // 「UP主」「频道」这两类理由服务端还会校验对应对象，和官方客户端一样带上。
+                video.upMid.takeIf { it > 0L }?.let { put("mid", it.toString()) }
+                video.tid.takeIf { it > 0 }?.let { put("rid", it.toString()) }
+                reason.tagId?.takeIf { it > 0L }?.let { put("tag_id", it.toString()) }
+                if (reason.isFeedback) {
+                    put("feedback_id", reason.id.toString())
+                } else {
+                    put("reason_id", reason.id.toString())
+                }
+            }
+
+            suspend fun submitWith(accessKey: String): BaseResponse {
+                val signers = listOf(
+                    "tv" to AppSignUtils::signForTvApi,
+                    "android" to AppSignUtils::signForAndroidAppApi,
+                    "hd" to AppSignUtils::signForAndroidHdAppApi,
+                )
+                var fallback: BaseResponse? = null
+                for ((name, signer) in signers) {
+                    val resp = api.appFeedDislike(signer(baseParams + ("access_key" to accessKey)))
+                    // 「请求错误」可能是这套 appkey 与 token 对不上，换下一套再试；其余结果直接返回。
+                    val retryOtherAppKey = resp.code == -400 && resp.message.contains("请求")
+                    if (resp.code == 0 || !retryOtherAppKey) {
+                        if (resp.code != 0) {
+                            logWarn("FeedDislike", "appkey=$name code=${resp.code} message=${resp.message}")
                         }
-                    },
-                ),
-            )
+                        return resp
+                    }
+                    logWarn("FeedDislike", "appkey=$name code=${resp.code} message=${resp.message} goto=$goto id=$targetId mid=${video.upMid} rid=${video.tid} tagId=${reason.tagId} feedback=${reason.isFeedback} reasonId=${reason.id}")
+                    fallback = resp
+                }
+                return fallback!!
+            }
 
             var response = submitWith(token)
-            if (response.code == -101) {
+            // 服务端对失效的 access_key 有时回 -400「请求错误」而不是 -101，两种都要尝试续期。
+            val authIssue = response.code == -101 ||
+                (response.code == -400 && response.message.contains("请求"))
+            if (authIssue) {
                 if (tokenRefresh.refreshIfPossible()) {
                     val refreshed = session.readTokens().first
                     if (!refreshed.isNullOrBlank()) response = submitWith(refreshed)
@@ -305,6 +455,9 @@ class FeedRepository(
             }
             if (response.code == -101) {
                 return@runCatching "已隐藏此视频（当前 App 授权已失效，在「我的」重新扫码登录后可同步推荐偏好）"
+            }
+            if (response.code == -400 && response.message.contains("请求")) {
+                return@runCatching "已隐藏此视频（App 授权未通过校验，重新扫码登录后可同步推荐偏好）"
             }
             if (response.code != 0) {
                 error(response.message.ifBlank { "提交失败(${response.code})" })
@@ -319,20 +472,30 @@ class FeedRepository(
             val token = session.ensureAccessToken() ?: error("请先登录")
             val targetId = video.appParam.takeIf { it > 0L } ?: video.aid
             require(targetId > 0L) { "无效视频 ID" }
-            val response = api.appFeedDislikeCancel(
-                AppSignUtils.signForTvApi(
-                    mapOf(
-                        "goto" to video.cardGoto.ifBlank { "av" },
-                        "id" to targetId.toString(),
-                        "access_key" to token,
-                        "build" to APP_BUILD,
-                        "mobi_app" to "android",
-                        "ts" to AppSignUtils.getTimestamp().toString(),
-                    ),
-                ),
+            val params = buildMap {
+                put("goto", video.cardGoto.ifBlank { "av" })
+                put("id", targetId.toString())
+                put("build", APP_BUILD)
+                put("mobi_app", "android")
+                put("platform", "android")
+                put("ts", AppSignUtils.getTimestamp().toString())
+                video.upMid.takeIf { it > 0L }?.let { put("mid", it.toString()) }
+                video.tid.takeIf { it > 0 }?.let { put("rid", it.toString()) }
+            }
+            val signers = listOf(
+                AppSignUtils::signForTvApi,
+                AppSignUtils::signForAndroidAppApi,
+                AppSignUtils::signForAndroidHdAppApi,
             )
-            if (response.code != 0) {
-                error(response.message.ifBlank { "撤销失败(${response.code})" })
+            var response: BaseResponse? = null
+            for (signer in signers) {
+                val attempt = api.appFeedDislikeCancel(signer(params + ("access_key" to token)))
+                response = attempt
+                if (attempt.code == 0 || attempt.code == -101) break
+            }
+            val result = response!!
+            if (result.code != 0) {
+                error(result.message.ifBlank { "撤销失败(${result.code})" })
             }
         }
     }
@@ -364,9 +527,9 @@ class FeedRepository(
             .firstOrNull { it.type == "dislike" }
             ?.reasons
             .orEmpty()
-            .map { FeedDislikeReason(id = it.id, name = it.name, toast = it.toast, isFeedback = false) }
+            .map { FeedDislikeReason(id = it.id, name = it.name, toast = it.toast, isFeedback = false, tagId = it.extendTagId()) }
         val legacyDislike = threePoint?.dislikeReasons.orEmpty()
-            .map { FeedDislikeReason(id = it.id, name = it.name, toast = it.toast, isFeedback = false) }
+            .map { FeedDislikeReason(id = it.id, name = it.name, toast = it.toast, isFeedback = false, tagId = it.extendTagId()) }
         val v2Feedback = threePointV2
             .firstOrNull { it.type == "feedback" }
             ?.reasons
@@ -374,6 +537,15 @@ class FeedRepository(
             .map { FeedDislikeReason(id = it.id, name = it.name, toast = it.toast, isFeedback = true) }
         val legacyFeedback = threePoint?.feedbacks.orEmpty()
             .map { FeedDislikeReason(id = it.id, name = it.name, toast = it.toast, isFeedback = true) }
+
+        val isVerticalCard = cardGoto == "vertical_av" ||
+            goto == "vertical_av" ||
+            rcmdReason == "竖屏" ||
+            uri.startsWith("bilibili://story/")
+        val resolvedAspect = dimension?.aspectRatio()?.takeIf { it > 0f }
+            ?: parseStoryUriAspect(uri).takeIf { it > 0f }
+            ?: if (isVerticalCard) 9f / 16f else VideoAspectCache.resolve(resolvedBvid)
+        VideoAspectCache.record(resolvedBvid, resolvedAspect)
 
         return FeedVideo(
             bvid = resolvedBvid,
@@ -395,8 +567,10 @@ class FeedRepository(
             cardGoto = cardGoto.ifBlank { goto.ifBlank { "av" } },
             fromAppFeed = true,
             isPromoted = adInfo != null,
+            tid = args?.tid ?: 0,
             dislikeReasons = v2Dislike.ifEmpty { legacyDislike },
             dislikeFeedbacks = v2Feedback.ifEmpty { legacyFeedback },
+            aspect = resolvedAspect,
         )
     }
 
@@ -405,6 +579,9 @@ class FeedRepository(
         val cover = pic?.takeIf { it.isNotBlank() } ?: return null
         val viewCount = stat?.view ?: 0L
         val seconds = (duration ?: 0).toLong().coerceAtLeast(0L)
+        val resolvedAspect = dimension?.aspectRatio()?.takeIf { it > 0f }
+            ?: if (goto == "vertical_av") 9f / 16f else VideoAspectCache.resolve(videoBvid)
+        VideoAspectCache.record(videoBvid, resolvedAspect)
         return FeedVideo(
             bvid = videoBvid,
             aid = id,
@@ -422,17 +599,72 @@ class FeedRepository(
             durationText = Formatters.formatDuration(seconds),
             isFollowed = isFollowed == 1,
             isPromoted = businessInfo != null,
+            aspect = resolvedAspect,
         )
     }
+
+    /** 「频道」类理由把频道 id 放在 `extend` 的 JSON 串里（`{"tid":"..."}`），提交时要用它作 `tag_id`。 */
+    private fun AppFeedReason.extendTagId(): Long? = runCatching {
+        Json.parseToJsonElement(extend)
+            .jsonObject["tid"]
+            ?.jsonPrimitive
+            ?.contentOrNull
+            ?.toLongOrNull()
+    }.getOrNull()
 
     private companion object {
         const val APP_BUILD = "8430300"
         const val DEFAULT_WEB_PAGE_SIZE = 20
-        const val MAX_APP_BATCH_REQUESTS = 5
+        const val MIN_WEB_TOPUP_SIZE = 10
+        const val MAX_APP_BATCH_REQUESTS = 8
+        const val MAX_WEB_BATCH_REQUESTS = 6
+        const val MAX_LOAD_MORE_RETRIES = 2
+        const val MAX_EMPTY_YIELD_STREAK = 3
         const val MAX_PROFILE_CACHE_SIZE = 2000
         /** 接口单次最多接受 50 个 uid。 */
         const val PROFILE_BATCH_SIZE = 50
+        const val ASPECT_FETCH_CONCURRENCY = 4
         /** 接口没给头像的 UP 多久后再试一次。 */
         const val UNAVAILABLE_RETRY_MS = 10 * 60 * 1000L
+    }
+
+    private class FetchCooldown<K>(
+        private val retryMs: Long,
+        private val maxEntries: Int,
+    ) {
+        private val pending = SynchronizedMap<K, Boolean>()
+        private val unavailable = SynchronizedMap<K, Long>()
+
+        fun claim(keys: Collection<K>, hasCached: (K) -> Boolean): List<K> {
+            val now = currentTimeMillis()
+            return keys.filter { key ->
+                val retryAt = unavailable[key]
+                val coolingDown = if (retryAt == null) {
+                    false
+                } else if (now < retryAt) {
+                    true
+                } else {
+                    unavailable.remove(key)
+                    false
+                }
+                if (hasCached(key) || coolingDown || pending.containsKey(key)) {
+                    false
+                } else {
+                    pending[key] = true
+                    true
+                }
+            }
+        }
+
+        fun markUnavailable(keys: Collection<K>) {
+            if (keys.isEmpty()) return
+            if (unavailable.size() > maxEntries) unavailable.clear()
+            val retryAt = currentTimeMillis() + retryMs
+            keys.forEach { unavailable[it] = retryAt }
+        }
+
+        fun release(keys: Collection<K>) {
+            keys.forEach { pending.remove(it) }
+        }
     }
 }

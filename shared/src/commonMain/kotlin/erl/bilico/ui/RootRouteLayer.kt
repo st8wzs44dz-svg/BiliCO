@@ -8,16 +8,37 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.navigationevent.compose.rememberNavigationEventDispatcherOwner
 import erl.bilico.di.AppContainer
@@ -40,6 +61,8 @@ import erl.bilico.feature.pgc.PgcScreen
 import erl.bilico.feature.search.SearchScreen
 import erl.bilico.feature.settings.AboutScreen
 import erl.bilico.feature.settings.BlockManagerScreen
+import erl.bilico.feature.settings.LandscapeSplitLayoutSettingsScreen
+import erl.bilico.feature.settings.SettingsCategoryScreen
 import erl.bilico.feature.settings.SettingsScreen
 import erl.bilico.feature.settings.StatsOverlaySettingsScreen
 import erl.bilico.feature.settings.WideScreenSettingsScreen
@@ -47,6 +70,7 @@ import erl.bilico.feature.space.SpaceCollectionScreen
 import erl.bilico.feature.space.SpaceScreen
 import erl.bilico.feature.update.UpdateScreen
 import erl.bilico.feature.video.VideoScreen
+import erl.bilico.data.settings.PredictiveBackBackdropStyle
 import erl.bilico.feature.watchlater.WatchLaterScreen
 import erl.bilico.platform.LocalScreenConfig
 import erl.bilico.platform.ScreenConfig
@@ -54,6 +78,11 @@ import erl.bilico.platform.platformUsesOffscreenExpandCompositing
 import erl.bilico.ui.components.InAppWebScreen
 import io.github.suqi8.coui.kmp.basic.LocalTransitionFastGlass
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
+import io.github.suqi8.coui.kmp.utils.CardExpandBackdropStyle
+import io.github.suqi8.coui.kmp.utils.CardExpandTransitionDefaults
+import io.github.suqi8.coui.kmp.utils.PredictiveBackMotionDefaults
+import io.github.suqi8.coui.kmp.utils.isPredictiveBackBlurSupported
+import io.github.suqi8.coui.kmp.utils.predictiveBackBackgroundScrim
 
 @Composable
 internal fun RouteLayer(
@@ -82,7 +111,36 @@ internal fun RouteLayer(
     val slide = !isMinimized && !entry.expand && (entry === slideDriver || (slideDriver != null && !slideDriver.expand))
     val slideDriverIndex = if (slideDriver != null) nav.stack.indexOf(slideDriver) else -1
     val belowSlideDriver = !isMinimized && index >= 0 && slideDriverIndex > 0 && index == slideDriverIndex - 1
-    val driverTransitioning = slideDriver != null && (slideDriver.exiting || slideDriver.animating || slideDriver.previewing)
+    val driverTransitioning = slideDriver != null &&
+        (slideDriver.exiting || slideDriver.animating || slideDriver.previewing || slideDriver.belowFrozen)
+    val backdropStyle by container.settings.predictiveBackBackdropStyle.collectAsStateWithLifecycle()
+    val backdropExpanding = slideDriver?.expand == true
+    // 四档互斥：模糊两种转场都用模糊；压暗两种转场都用遮罩；
+    // COUI 风格页面切换压暗，卡片展开/返回模糊；无则都不生效。
+    val routeBackdropBlur = when (backdropStyle) {
+        PredictiveBackBackdropStyle.BLUR -> true
+        PredictiveBackBackdropStyle.DIM -> false
+        PredictiveBackBackdropStyle.BLUR_AND_DIM -> backdropExpanding
+        PredictiveBackBackdropStyle.NONE -> false
+    }
+    val routeBackdropDim = when (backdropStyle) {
+        PredictiveBackBackdropStyle.BLUR -> false
+        PredictiveBackBackdropStyle.DIM -> true
+        PredictiveBackBackdropStyle.BLUR_AND_DIM -> !backdropExpanding
+        PredictiveBackBackdropStyle.NONE -> false
+    }
+    val routeBackdropActive = belowSlideDriver && slideDriver != null && (driverTransitioning || topProgress() < 1f)
+    val routeBackdropProgress: () -> Float = { topProgress().coerceIn(0f, 1f) }
+    val isPlaybackBackdrop = entry.route.isPlayback()
+    val routeBackdropStyle = if (slideDriver?.expand == true && !isPlaybackBackdrop) {
+        CardExpandTransitionDefaults.DefaultBackdropStyle.copy(blurEnabled = BlurEffectsEnabled)
+    } else {
+        CardExpandTransitionDefaults.DefaultBackdropStyle.copy(
+            blurEnabled = BlurEffectsEnabled,
+            minScale = 1f,
+        )
+    }
+    val backdropSurface = pageContainerColor()
     val cornerShape = remember(screenCorner) { SquircleShape(screenCorner) }
 
     val covered by remember(isMinimized, index, nav.stack.size) {
@@ -93,9 +151,45 @@ internal fun RouteLayer(
         }
     }
 
+    val freezePlaybackOnIosExit = !platformUsesOffscreenExpandCompositing && (entry.exiting || entry.previewing)
+    val bypassExitSnapshot = entry.hasSurfaceView || (entry.route.isPlayback() && !freezePlaybackOnIosExit)
+    val freezeSelf = !bypassExitSnapshot && (
+        (!entry.route.isPlayback() && entry.expand && entry.animating) ||
+            entry.exiting ||
+            entry.previewing
+        )
+    val freezeBelow = belowSlideDriver &&
+        !bypassExitSnapshot &&
+        slideDriver != null &&
+        slideDriver.belowFrozen &&
+        !(entry.route == Route.Main && slideDriver.minimizingToOrb)
+    val freezeSnapshot = freezeSelf || freezeBelow
+    // iOS 退场期间 BiliPlayerSurface 会立即卸载 UIKitView 改画静态帧，允许快照就绪后折叠内容子树让出触摸命中。
+    val hasPlatformView = entry.hasSurfaceView ||
+        (entry.route.isPlayback() && !freezePlaybackOnIosExit) ||
+        entry.route is Route.WebPage ||
+        entry.route is Route.WebLogin ||
+        entry.route is Route.WebProfileEdit
+    val allowPointerThroughWhenFrozen = entry.exiting && !entry.previewing && !hasPlatformView
+
+    // 退场动画期间只要内容子树仍处于放置状态（如 Android 播放页实时缩放或快照捕获前几帧），
+    // 把实际树压到栈顶页面 zIndex 之下并将视觉输出镜像回顶层，确保触摸直接落到下方目标页面不中断。
+    val frozenContentCollapsed = remember(entry) { mutableStateOf(false) }
+    val mirrorToOverlay = entry.exiting &&
+        !entry.previewing &&
+        !entry.hasSurfaceView &&
+        !frozenContentCollapsed.value &&
+        !isMinimized
+    val mirrorLayer = rememberGraphicsLayer()
+    val layerZIndex = when {
+        isMinimized -> -1f
+        mirrorToOverlay -> 0.5f + index * 0.01f
+        else -> 1f + index * 0.01f
+    }
+
     val layer = Modifier
         .fillMaxSize()
-        .zIndex(if (isMinimized) -1f else 1f + index * 0.01f)
+        .zIndex(layerZIndex)
         .then(
             if (isTop) {
                 Modifier
@@ -110,6 +204,19 @@ internal fun RouteLayer(
                         }
                     }
                     .pointerInput(Unit) { detectTapGestures { } }
+            } else {
+                Modifier
+            },
+        )
+        .then(
+            if (mirrorToOverlay) {
+                Modifier.drawWithContent {
+                    if (!mirrorLayer.isReleased) {
+                        mirrorLayer.record {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                }
             } else {
                 Modifier
             },
@@ -141,6 +248,25 @@ internal fun RouteLayer(
                 drawContent()
             }
         }
+        .then(
+            if (BlurEffectsEnabled && backdropStyle != PredictiveBackBackdropStyle.DIM) {
+                Modifier.fastTransitionBackdrop(
+                    active = { routeBackdropActive && routeBackdropBlur },
+                    progress = { if (routeBackdropActive && routeBackdropBlur) routeBackdropProgress() else 0f },
+                    style = routeBackdropStyle,
+                    surfaceColor = backdropSurface,
+                    freezeKey = slideDriver?.belowFrozen == true,
+                )
+            } else {
+                Modifier
+            },
+        )
+        .predictiveBackBackgroundScrim(
+            active = { routeBackdropDim && routeBackdropActive },
+            backProgress = { (1f - routeBackdropProgress()).coerceIn(0f, 1f) },
+            maxAlpha = PredictiveBackMotionDefaults.BACK_SCRIM_MAX_ALPHA,
+            color = Color.Black,
+        )
 
     val transition = remember(entry) {
         RouteTransition(
@@ -166,21 +292,15 @@ internal fun RouteLayer(
         routeDispatcherOwner.navigationEventDispatcher.isEnabled = isTop
     }
 
-    val freezePlaybackOnIosExit = !platformUsesOffscreenExpandCompositing && entry.exiting && !entry.previewing
-    val bypassExitSnapshot = entry.hasSurfaceView || (entry.route.isPlayback() && !freezePlaybackOnIosExit)
-    val freezeSelf = !bypassExitSnapshot && (
-        (!entry.route.isPlayback() && entry.expand && entry.animating) ||
-            (entry.exiting && !entry.previewing) ||
-            (!entry.route.isPlayback() && entry.previewing)
-        )
-    val freezeBelow = belowSlideDriver && !bypassExitSnapshot && slideDriver != null && slideDriver.belowFrozen
-    val freezeSnapshot = freezeSelf || freezeBelow
-    val hasPlatformView = entry.route.isPlayback() ||
-        entry.hasSurfaceView ||
-        entry.route is Route.WebPage ||
-        entry.route is Route.WebLogin ||
-        entry.route is Route.WebProfileEdit
-    val allowPointerThroughWhenFrozen = entry.exiting && !entry.previewing && !hasPlatformView
+    // 3x iPhone 屏以 2.25x（约 345 PPI，高于视网膜阈值）采样静态快照，2x iPad 维持 1.0x 原生分辨率：
+    // 外观与 3x 无可分辨差异，但像素量与纹理上传减半、模糊开销降为 42%。
+    val iosRetinaSnapshotScale = (2.25f / LocalDensity.current.density).coerceIn(0.67f, 1f)
+    val exitRasterizeScale = when {
+        platformUsesOffscreenExpandCompositing -> 1f
+        freezeSelf && (entry.exiting || entry.previewing) -> if (entry.expand) iosRetinaSnapshotScale else 1f
+        freezeBelow -> iosRetinaSnapshotScale
+        else -> 0f
+    }
 
     CompositionLocalProvider(
         LocalRouteTransition provides transition,
@@ -192,8 +312,7 @@ internal fun RouteLayer(
         LocalNavigationEventDispatcherOwner provides routeDispatcherOwner,
         LocalTransitionFastGlass provides (
             platformReduceExitRouteBlur &&
-                !freezeSnapshot &&
-                (entry.exiting || entry.animating || entry.previewing || (belowSlideDriver && driverTransitioning))
+                (entry.exiting || entry.animating || entry.previewing || entry.belowFrozen || (belowSlideDriver && driverTransitioning))
             ),
     ) {
         Box(layer.then(freezeLayout)) {
@@ -203,6 +322,9 @@ internal fun RouteLayer(
                         exiting = freezeSnapshot,
                         hasSurfaceView = bypassExitSnapshot,
                         allowPointerThroughWhenFrozen = allowPointerThroughWhenFrozen,
+                        rasterizeScale = exitRasterizeScale,
+                        deferCaptureFrame = freezePlaybackOnIosExit && entry.route.isPlayback(),
+                        collapsedState = frozenContentCollapsed,
                     ) {
                         RouteContent(entry.route, nav, container)
                     }
@@ -212,10 +334,27 @@ internal fun RouteLayer(
                     exiting = freezeSnapshot,
                     hasSurfaceView = bypassExitSnapshot,
                     allowPointerThroughWhenFrozen = allowPointerThroughWhenFrozen,
+                    rasterizeScale = exitRasterizeScale,
+                    collapsedState = frozenContentCollapsed,
                 ) {
                     RouteContent(entry.route, nav, container)
                 }
             }
+        }
+        if (mirrorToOverlay) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(1f + index * 0.01f)
+                    .drawBehind {
+                        progress()
+                        entry.fade.value
+                        entry.offset.value
+                        if (!mirrorLayer.isReleased) {
+                            drawLayer(mirrorLayer)
+                        }
+                    },
+            )
         }
     }
 }
@@ -236,6 +375,8 @@ private fun RouteContent(route: Route, nav: NavState, container: AppContainer) {
             commentMatchText = route.commentMatchText,
             offline = route.offline,
             promoted = route.promoted,
+            cover = route.cover,
+            initialAspect = route.initialAspect,
         )
         is Route.LiveRoom -> LiveRoomScreen(container, nav, route.roomId)
         is Route.Space -> SpaceScreen(nav, container, route.mid)
@@ -255,8 +396,11 @@ private fun RouteContent(route: Route, nav: NavState, container: AppContainer) {
         Route.Downloads -> DownloadsScreen(container, nav)
         Route.Following -> FollowingScreen(container, nav)
         Route.Settings -> SettingsScreen(container, nav)
+        is Route.SettingsCategory -> SettingsCategoryScreen(container, nav, route.categoryKey)
         Route.StatsOverlaySettings -> StatsOverlaySettingsScreen(container, nav)
         Route.WideScreenSettings -> WideScreenSettingsScreen(container, nav)
+        Route.LandscapeSplitLayoutSettings ->
+            LandscapeSplitLayoutSettingsScreen(container, nav)
         Route.BlockManager -> BlockManagerScreen(container, nav)
         Route.About -> AboutScreen(container, nav)
         is Route.Pgc -> BiliCoTheme(darkMode = 2) {
@@ -268,6 +412,7 @@ private fun RouteContent(route: Route, nav: NavState, container: AppContainer) {
         }
         Route.PublishedRecords -> erl.bilico.feature.me.PublishedRecordsScreen(container, nav)
         Route.Login -> LoginScreen(container, nav)
+        Route.AppLogin -> LoginScreen(container, nav, appOnly = true)
         Route.WebLogin -> WebLoginScreen(container, nav)
         Route.WebProfileEdit -> WebProfileEditScreen(container, nav)
         is Route.EmoteManager -> EmoteManagerScreen(container, nav, route.url)
@@ -294,5 +439,356 @@ private fun RouteContent(route: Route, nav: NavState, container: AppContainer) {
         )
         is Route.Chat -> ChatScreen(container, nav, route.talkerId, route.talkerName, route.talkerFace)
         is Route.Search -> SearchScreen(container, nav, route.query)
+    }
+}
+
+private class BlurTierBuffer {
+    var width: Int = 0
+    var height: Int = 0
+    var rasterBitmap: ImageBitmap? = null
+
+    fun reset(layer: GraphicsLayer) {
+        width = 0
+        height = 0
+        rasterBitmap = null
+        if (!layer.isReleased) {
+            layer.setOffscreenCaching(false)
+            layer.renderEffect = null
+        }
+    }
+}
+
+private class FastBackdropCaptureState {
+    var captured: Boolean = false
+    var freezeKey: Boolean = false
+    val mid = BlurTierBuffer()
+    val heavy = BlurTierBuffer()
+    private var featherSize: Size = Size.Zero
+    private var featherSurface: Color = Color.Unspecified
+    private var featherEdgeX: Float = 0f
+    private var featherEdgeY: Float = 0f
+    private var topBrush: Brush? = null
+    private var bottomBrush: Brush? = null
+    private var leftBrush: Brush? = null
+    private var rightBrush: Brush? = null
+
+    fun drawEdgeFeathers(
+        scope: DrawScope,
+        drawSize: Size,
+        surface: Color,
+        edgeX: Float,
+        edgeY: Float,
+        alpha: Float,
+    ) {
+        if (alpha <= 0.005f || (edgeX <= 0f && edgeY <= 0f)) return
+        if (topBrush == null ||
+            featherSize != drawSize ||
+            featherSurface != surface ||
+            featherEdgeX != edgeX ||
+            featherEdgeY != edgeY
+        ) {
+            featherSize = drawSize
+            featherSurface = surface
+            featherEdgeX = edgeX
+            featherEdgeY = edgeY
+            val pad = 2f
+            topBrush = if (edgeY > 0f) {
+                Brush.verticalGradient(
+                    0.0f to surface,
+                    0.35f to surface.copy(alpha = surface.alpha * 0.65f),
+                    0.70f to surface.copy(alpha = surface.alpha * 0.22f),
+                    1.0f to Color.Transparent,
+                    startY = pad.coerceAtMost(edgeY * 0.5f),
+                    endY = edgeY,
+                )
+            } else {
+                null
+            }
+            bottomBrush = if (edgeY > 0f) {
+                val startY = (drawSize.height - edgeY).coerceAtLeast(0f)
+                val endY = (drawSize.height - pad).coerceAtLeast(startY + 1f)
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.30f to surface.copy(alpha = surface.alpha * 0.22f),
+                    0.65f to surface.copy(alpha = surface.alpha * 0.65f),
+                    1.0f to surface,
+                    startY = startY,
+                    endY = endY,
+                )
+            } else {
+                null
+            }
+            leftBrush = if (edgeX > 0f) {
+                Brush.horizontalGradient(
+                    0.0f to surface,
+                    0.35f to surface.copy(alpha = surface.alpha * 0.65f),
+                    0.70f to surface.copy(alpha = surface.alpha * 0.22f),
+                    1.0f to Color.Transparent,
+                    startX = pad.coerceAtMost(edgeX * 0.5f),
+                    endX = edgeX,
+                )
+            } else {
+                null
+            }
+            rightBrush = if (edgeX > 0f) {
+                val startX = (drawSize.width - edgeX).coerceAtLeast(0f)
+                val endX = (drawSize.width - pad).coerceAtLeast(startX + 1f)
+                Brush.horizontalGradient(
+                    0.0f to Color.Transparent,
+                    0.30f to surface.copy(alpha = surface.alpha * 0.22f),
+                    0.65f to surface.copy(alpha = surface.alpha * 0.65f),
+                    1.0f to surface,
+                    startX = startX,
+                    endX = endX,
+                )
+            } else {
+                null
+            }
+        }
+        val bleed = 8f
+        topBrush?.let {
+            scope.drawRect(
+                brush = it,
+                topLeft = Offset(-bleed, -bleed),
+                size = Size(drawSize.width + bleed * 2f, edgeY + bleed),
+                alpha = alpha,
+            )
+        }
+        bottomBrush?.let {
+            val y = (drawSize.height - edgeY).coerceAtLeast(0f)
+            scope.drawRect(
+                brush = it,
+                topLeft = Offset(-bleed, y),
+                size = Size(drawSize.width + bleed * 2f, drawSize.height - y + bleed),
+                alpha = alpha,
+            )
+        }
+        leftBrush?.let {
+            scope.drawRect(
+                brush = it,
+                topLeft = Offset(-bleed, -bleed),
+                size = Size(edgeX + bleed, drawSize.height + bleed * 2f),
+                alpha = alpha,
+            )
+        }
+        rightBrush?.let {
+            val x = (drawSize.width - edgeX).coerceAtLeast(0f)
+            scope.drawRect(
+                brush = it,
+                topLeft = Offset(x, -bleed),
+                size = Size(drawSize.width - x + bleed, drawSize.height + bleed * 2f),
+                alpha = alpha,
+            )
+        }
+    }
+}
+
+private fun ContentDrawScope.recordBlurTier(
+    layer: GraphicsLayer,
+    buffer: BlurTierBuffer,
+    downscale: Float,
+    effect: BlurEffect,
+) {
+    val scaledW = (size.width * downscale).roundToInt().coerceAtLeast(1)
+    val scaledH = (size.height * downscale).roundToInt().coerceAtLeast(1)
+    val sx = scaledW / size.width
+    val sy = scaledH / size.height
+    layer.setRectOutline(Offset.Zero, Size(scaledW.toFloat(), scaledH.toFloat()))
+    layer.clip = true
+    layer.setOffscreenCaching(platformUsesOffscreenExpandCompositing)
+    layer.renderEffect = effect
+    layer.record(size = IntSize(scaledW, scaledH)) {
+        withTransform({ scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero) }) {
+            this@recordBlurTier.drawContent()
+        }
+    }
+    buffer.rasterBitmap = if (platformUsesOffscreenExpandCompositing) {
+        null
+    } else {
+        rasterizeLayerToImageBitmap(layer, scale = 1f)
+    }
+    buffer.width = scaledW
+    buffer.height = scaledH
+}
+
+private fun DrawScope.drawBlurTier(
+    layer: GraphicsLayer,
+    buffer: BlurTierBuffer,
+    alpha: Float,
+) {
+    val bmp = buffer.rasterBitmap
+    if (bmp != null) {
+        drawImage(
+            image = bmp,
+            dstOffset = IntOffset.Zero,
+            dstSize = IntSize(
+                size.width.roundToInt().coerceAtLeast(1),
+                size.height.roundToInt().coerceAtLeast(1),
+            ),
+            alpha = alpha,
+        )
+    } else if (buffer.width > 0 && buffer.height > 0 && !layer.isReleased) {
+        layer.alpha = alpha
+        val invX = size.width / buffer.width
+        val invY = size.height / buffer.height
+        withTransform({ scale(scaleX = invX, scaleY = invY, pivot = Offset.Zero) }) {
+            drawLayer(layer)
+        }
+    }
+}
+
+private fun DrawScope.drawBackdropLayers(
+    p: Float,
+    canBlur: Boolean,
+    captureState: FastBackdropCaptureState,
+    midLayer: GraphicsLayer,
+    heavyLayer: GraphicsLayer,
+    drawOriginal: () -> Unit,
+) {
+    if (!canBlur || !captureState.captured) {
+        drawOriginal()
+        return
+    }
+    val hasMidTier = captureState.mid.rasterBitmap != null ||
+        (captureState.mid.width > 0 && !midLayer.isReleased)
+    val midPivot = 0.25f
+    if (hasMidTier) {
+        if (p < midPivot) {
+            drawOriginal()
+            val midAlpha = (p / midPivot).coerceIn(0f, 1f)
+            if (midAlpha > 0.005f) {
+                drawBlurTier(midLayer, captureState.mid, midAlpha)
+            }
+        } else {
+            val heavyAlpha = ((p - midPivot) / (1f - midPivot)).coerceIn(0f, 1f)
+            if (heavyAlpha < 0.99f) {
+                drawBlurTier(midLayer, captureState.mid, 1f)
+            }
+            if (heavyAlpha > 0.005f) {
+                drawBlurTier(heavyLayer, captureState.heavy, heavyAlpha)
+            }
+        }
+    } else {
+        if (p < 0.99f) drawOriginal()
+        drawBlurTier(heavyLayer, captureState.heavy, p)
+    }
+}
+
+/**
+ * 低负载转场底层模糊（无限底布 + 仅组件缩放方案）：
+ * - 使用「中度 + 重度」两档固定降采样 BlurEffect，每次转场仅录制一次底层图层并按进度两段叠化，
+ *   兼顾 120Hz 流畅度与真实磨砂观感；
+ * - 底层需要缩进时（如推荐首页），全屏始终铺满同色底布，仅对内部组件做居中缩进，并在录制模糊前对
+ *   触及屏幕上下/左右边缘的内容做柔和羽化，消除页面外框裁切感与半截卡片硬切边。
+ */
+@Composable
+private fun Modifier.fastTransitionBackdrop(
+    active: () -> Boolean,
+    progress: () -> Float,
+    style: CardExpandBackdropStyle,
+    surfaceColor: Color,
+    freezeKey: Boolean,
+): Modifier {
+    val density = LocalDensity.current
+    val maxBlurRadiusPx = with(density) { style.maxBlurRadius.toPx() }
+    val useBlur = style.blurEnabled && isPredictiveBackBlurSupported() && maxBlurRadiusPx > 0f
+    val midLayer = rememberGraphicsLayer()
+    val heavyLayer = rememberGraphicsLayer()
+    val midDownscale = if (platformUsesOffscreenExpandCompositing) 0.3f else 0.25f
+    val heavyDownscale = if (platformUsesOffscreenExpandCompositing) 0.2f else 0.15f
+    val midBlurRadiusPx = with(density) { 10.dp.toPx() }.coerceAtMost(maxBlurRadiusPx * 0.45f)
+    val featherEdgeXPx = with(density) { 28.dp.toPx() }
+    val featherEdgeYPx = with(density) { 38.dp.toPx() }
+    val midEffect = remember(midBlurRadiusPx, useBlur) {
+        if (useBlur && midBlurRadiusPx > 0f) {
+            val r = (midBlurRadiusPx * midDownscale).coerceAtLeast(1f)
+            BlurEffect(r, r, TileMode.Clamp)
+        } else {
+            null
+        }
+    }
+    val heavyEffect = remember(maxBlurRadiusPx, useBlur) {
+        if (useBlur) {
+            val r = (maxBlurRadiusPx * heavyDownscale).coerceAtLeast(1f)
+            BlurEffect(r, r, TileMode.Clamp)
+        } else {
+            null
+        }
+    }
+    val captureState = remember { FastBackdropCaptureState() }
+
+    return drawWithContent {
+        if (!active()) {
+            if (captureState.captured) {
+                captureState.captured = false
+                captureState.mid.reset(midLayer)
+                captureState.heavy.reset(heavyLayer)
+            }
+            drawContent()
+            return@drawWithContent
+        }
+        val p = progress().coerceIn(0f, 1f)
+        if (!useBlur) {
+            drawContent()
+            val scrimAlpha = (style.fallbackScrimMaxAlpha * p).coerceIn(0f, 1f)
+            if (scrimAlpha > 0.001f) {
+                drawRect(style.fallbackScrimColor, alpha = style.fallbackScrimColor.alpha * scrimAlpha)
+            }
+            return@drawWithContent
+        }
+
+        val minScale = style.minScale.coerceIn(0.5f, 1f)
+        val scale = 1f - (1f - minScale) * p
+        val edgeX = minOf(featherEdgeXPx, size.width * 0.12f)
+        val edgeY = minOf(featherEdgeYPx, size.height * 0.10f)
+        val infiniteBackdropScale = minScale < 0.999f
+        val canBlur = p > 0.01f && !heavyLayer.isReleased && size.width >= 4f && size.height >= 4f && heavyEffect != null
+
+        if (canBlur) {
+            val targetHeavyW = (size.width * heavyDownscale).roundToInt().coerceAtLeast(1)
+            val targetHeavyH = (size.height * heavyDownscale).roundToInt().coerceAtLeast(1)
+            if (!captureState.captured ||
+                captureState.heavy.width != targetHeavyW ||
+                captureState.heavy.height != targetHeavyH ||
+                captureState.freezeKey != freezeKey
+            ) {
+                if (midEffect != null && !midLayer.isReleased) {
+                    recordBlurTier(midLayer, captureState.mid, midDownscale, midEffect)
+                } else {
+                    captureState.mid.reset(midLayer)
+                }
+                recordBlurTier(heavyLayer, captureState.heavy, heavyDownscale, heavyEffect)
+                captureState.captured = true
+                captureState.freezeKey = freezeKey
+            }
+        }
+
+        if (infiniteBackdropScale && scale < 0.999f) {
+            drawRect(surfaceColor)
+        }
+
+        withTransform({
+            if (scale != 1f) scale(scaleX = scale, scaleY = scale, pivot = center)
+        }) {
+            drawBackdropLayers(p, canBlur, captureState, midLayer, heavyLayer) {
+                this@drawWithContent.drawContent()
+            }
+            // 在模糊完成后再对缩放边界做多段渐变羽化，避免先羽化后模糊把彩色模糊晕染重新扩散到裁切边形成硬线。
+            if (infiniteBackdropScale && scale < 0.999f) {
+                captureState.drawEdgeFeathers(
+                    scope = this,
+                    drawSize = size,
+                    surface = surfaceColor,
+                    edgeX = edgeX,
+                    edgeY = edgeY,
+                    alpha = (p / 0.12f).coerceIn(0f, 1f),
+                )
+            }
+        }
+
+        val scrimAlpha = (style.blurScrimMaxAlpha * p).coerceIn(0f, 1f)
+        if (scrimAlpha > 0.001f) {
+            drawRect(style.blurScrimColor, alpha = style.blurScrimColor.alpha * scrimAlpha)
+        }
     }
 }

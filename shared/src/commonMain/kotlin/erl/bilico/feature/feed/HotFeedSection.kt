@@ -36,25 +36,28 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import erl.bilico.data.model.FeedVideo
 import erl.bilico.data.repository.RankingRepository
+import erl.bilico.data.util.Formatters
 import erl.bilico.di.AppContainer
+import erl.bilico.platform.currentTimeMillis
 import erl.bilico.ui.LocalTopBarBounds
 import erl.bilico.ui.NavState
 import erl.bilico.ui.Route
 import erl.bilico.ui.TitleRowHeight
 import erl.bilico.ui.asRowScrollState
 import erl.bilico.ui.attachToRow
+import erl.bilico.ui.components.BiliFullPagePullToRefresh
+import erl.bilico.ui.components.DoubleTapRefreshEffect
 import erl.bilico.ui.components.EmptyState
 import erl.bilico.ui.components.ErrorState
-import erl.bilico.ui.components.FullPageRefreshHoldMillis
 import erl.bilico.ui.components.FullPageRefreshTexts
 import erl.bilico.ui.components.LoadingState
+import erl.bilico.ui.components.awaitChoreographyAndSpin
 import erl.bilico.ui.components.navBottomPadding
 import erl.bilico.ui.expandOrigin
 import erl.bilico.ui.pageContainerColor
 import erl.bilico.ui.rememberExpandOrigin
 import erl.bilico.platform.currentTimeMillis
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
-import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
@@ -100,24 +103,32 @@ class HotFeedViewModel(
         return (HotMinRefreshIndicatorMillis - elapsed).coerceAtLeast(0L)
     }
 
-    fun refresh(silent: Boolean = false) {
-        if (!silent) {
-            if (!_state.value.isRefreshing) {
-                refreshFlagRaisedAtMs = currentTimeMillis()
-            }
-            _state.update { it.copy(isInitialLoading = false, isRefreshing = true) }
-        }
+    fun refresh(
+        silent: Boolean = false,
+        minimumSpinMillis: Long = 0L,
+        minAfterBarrierMillis: Long = 0L,
+        waitBeforeCommit: (suspend () -> Long?)? = null,
+    ) {
         if (inFlight) return
+        val showRefreshIndicator = !silent && _state.value.items.isNotEmpty()
+        if (showRefreshIndicator && !_state.value.isRefreshing) {
+            refreshFlagRaisedAtMs = currentTimeMillis()
+        }
         inFlight = true
+        val startedAt = currentTimeMillis()
         _state.update {
             it.copy(
-                isInitialLoading = silent && it.items.isEmpty(),
-                isRefreshing = !silent,
+                isInitialLoading = silent && it.items.isEmpty() || it.items.isEmpty(),
+                isRefreshing = showRefreshIndicator,
                 error = null,
             )
         }
         viewModelScope.launch {
-            repository.popular(page = 1)
+            val result = repository.popular(page = 1)
+            if (showRefreshIndicator) {
+                awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
+            }
+            result
                 .onSuccess { (list, noMore) ->
                     nextPage = 2
                     val delayMs = remainingRefreshHoldMs()
@@ -204,6 +215,7 @@ internal fun HotFeedSection(
     onCollapse: (Float) -> Unit,
     refreshTick: Int,
     primaryTapTick: Int = 0,
+    pullTopInset: Dp = topInset,
 ) {
     BindScrollToTop(listState, enabled = active)
     val viewModel: HotFeedViewModel = viewModel { HotFeedViewModel(container.ranking) }
@@ -243,15 +255,24 @@ internal fun HotFeedSection(
             .collect(onCollapse)
     }
 
-    val refreshBaseline = remember { mutableIntStateOf(refreshTick) }
-    LaunchedEffect(refreshTick) {
-        if (refreshTick == refreshBaseline.intValue || !active) return@LaunchedEffect
-        pullState.snapToRefreshing { viewModel.refresh() }
-        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+    DoubleTapRefreshEffect(
+        refreshTick = refreshTick,
+        active = active,
+        pullState = pullState,
+        isRefreshing = { viewModel.state.value.isRefreshing },
+        isAtTop = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
+        scrollNearTopAndAnimate = {
             if (listState.firstVisibleItemIndex > 6) listState.scrollToItem(6)
             listState.animateScrollToItem(0)
-        }
-    }
+        },
+        onStartRefresh = { minSpin, postBarrier, barrier ->
+            viewModel.refresh(
+                minimumSpinMillis = minSpin,
+                minAfterBarrierMillis = postBarrier,
+                waitBeforeCommit = barrier,
+            )
+        },
+    )
 
     HandleFeedPrimaryTap(
         primaryTapTick = primaryTapTick,
@@ -275,15 +296,20 @@ internal fun HotFeedSection(
 
     val rowScrollState = remember(listState) { listState.asRowScrollState() }
     val topBar = LocalTopBarBounds.current
-    FullPagePullToRefresh(
+    BiliFullPagePullToRefresh(
         isRefreshing = state.isRefreshing,
-        onRefresh = { scope.launch { viewModel.refresh() } },
+        onRefreshWithBarrier = { minSpin, postBarrier, barrier ->
+            viewModel.refresh(
+                minimumSpinMillis = minSpin,
+                minAfterBarrierMillis = postBarrier,
+                waitBeforeCommit = barrier,
+            )
+        },
         modifier = Modifier.fillMaxSize(),
         state = pullState,
-        contentPadding = PaddingValues(top = topInset + FeedSegmentRowHeight),
+        contentPadding = PaddingValues(top = pullTopInset),
         colors = fullPagePullToRefreshColors(backgroundColor = androidx.compose.ui.graphics.Color.Transparent),
         refreshTexts = FullPageRefreshTexts,
-        completeHoldDurationMillis = FullPageRefreshHoldMillis,
     ) {
         LazyVerticalGrid(
             state = listState,
@@ -291,7 +317,7 @@ internal fun HotFeedSection(
             modifier = Modifier.fillMaxSize().scrollEndHaptic(),
             contentPadding = PaddingValues(
                 start = 5.dp + safePadding.calculateLeftPadding(layoutDirection),
-                top = topInset + FeedSegmentRowHeight,
+                top = topInset,
                 end = 5.dp + safePadding.calculateRightPadding(layoutDirection),
                 bottom = 66.dp + navBottomPadding(),
             ),
@@ -324,7 +350,16 @@ internal fun HotFeedSection(
                     coverWidthPx = coverWidthPx,
                     coverHeightPx = coverHeightPx,
                     modifier = Modifier.expandOrigin(origin),
-                    onOpen = { nav.push(Route.Video(video.bvid), origin) },
+                    onOpen = {
+                        nav.push(
+                            Route.Video(
+                                bvid = video.bvid,
+                                cover = Formatters.sizedImageUrl(video.cover, coverWidthPx, coverHeightPx),
+                                initialAspect = video.aspect,
+                            ),
+                            origin,
+                        )
+                    },
                     onWatchLater = rememberWatchLaterAction(container, video),
                 )
             }

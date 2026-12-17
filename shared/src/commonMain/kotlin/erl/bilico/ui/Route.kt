@@ -13,6 +13,8 @@ sealed interface Route {
         val offline: Boolean = false,
         /** 推荐流下发的商业推广（小火箭）内容，只在详情页标题前标注。 */
         val promoted: Boolean = false,
+        val cover: String = "",
+        val initialAspect: Float = 0f,
     ) : Route
     data class LiveRoom(val roomId: Long) : Route
     data class Space(val mid: Long) : Route
@@ -24,8 +26,10 @@ sealed interface Route {
     data object Downloads : Route
     data object Following : Route
     data object Settings : Route
+    data class SettingsCategory(val categoryKey: String) : Route
     data object StatsOverlaySettings : Route
     data object WideScreenSettings : Route
+    data object LandscapeSplitLayoutSettings : Route
     data object BlockManager : Route
     data object About : Route
     data class Pgc(
@@ -38,6 +42,8 @@ sealed interface Route {
     data object BangumiFollow : Route
     data object PublishedRecords : Route
     data object Login : Route
+    /** 专门为需要 access_key 的 App 推荐重新建立 APP 登录态。 */
+    data object AppLogin : Route
     data object WebLogin : Route
     data object WebProfileEdit : Route
     data class EmoteManager(val url: String) : Route
@@ -67,7 +73,7 @@ fun Route.isPlayback(): Boolean = this is Route.Video || this is Route.Pgc || th
 
 /** 该页面上允许展示或退回右下角播放融合球（排除其他播放页及登录/聊天等独立模态页）。 */
 fun Route.supportsOrbOverlay(): Boolean = this == Route.Main || (
-    !isPlayback() && this !is Route.Chat && this !is Route.Login &&
+    !isPlayback() && this !is Route.Chat && this !is Route.Login && this !is Route.AppLogin &&
         this !is Route.WebLogin && this !is Route.WebProfileEdit &&
         this !is Route.EmoteManager && this !is Route.WebPage
     )

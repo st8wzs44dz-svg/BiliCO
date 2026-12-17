@@ -510,12 +510,3 @@ actual suspend fun dlDownloadFileRange(
     }
     task.resume()
 }
-
-actual suspend fun dlExportMediaToDownloads(
-    context: PlatformContext,
-    videoPath: String,
-    audioPath: String?,
-    baseFileName: String,
-    audioOnly: Boolean,
-    onProgress: (Int) -> Unit,
-): String = error("当前平台暂不支持导出到公共下载目录")

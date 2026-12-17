@@ -34,12 +34,15 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import erl.bilico.data.settings.SuperResolutionMode
 import erl.bilico.data.model.PlaybackEndMode
 import erl.bilico.data.model.PlaybackSource
 import erl.bilico.data.model.QualityOption
 import erl.bilico.data.model.SponsorSegment
 import erl.bilico.data.model.SubtitleTrack
 import erl.bilico.data.model.VideoChapter
+import erl.bilico.data.settings.GestureStepSettings
+import erl.bilico.data.settings.PlayerLoadingStyle
 import erl.bilico.data.settings.PlayerTopBarLayout
 import erl.bilico.data.settings.PlayerTopBarMode
 import erl.bilico.di.LocalAppContainer
@@ -89,6 +92,7 @@ internal fun VideoPlayer(
     hapticEnabled: Boolean = true,
     volumeBrightnessEnabled: Boolean = true,
     fullscreenHintEnabled: Boolean = true,
+    stepSettings: GestureStepSettings = GestureStepSettings.Defaults,
     conicLightEnabled: Boolean = true,
     qualities: List<QualityOption> = emptyList(),
     activeQuality: Int = 0,
@@ -128,6 +132,8 @@ internal fun VideoPlayer(
     audioOnly: Boolean = false,
     onToggleAudioOnly: (() -> Unit)? = null,
     onSelectLine: (() -> Unit)? = null,
+    activeCdnId: String? = null,
+    onSelectCdn: ((String) -> Unit)? = null,
     superChatCount: Int = 0,
     onSuperChatsClick: (() -> Unit)? = null,
     audioOnlyOverlay: (@Composable BoxScope.() -> Unit)? = null,
@@ -144,12 +150,18 @@ internal fun VideoPlayer(
     danmakuActions: DanmakuActionCallbacks? = null,
     seekPreview: SeekPreviewController? = null,
     onScreenLockedChange: ((Boolean) -> Unit)? = null,
+    coverUrl: String = "",
+    coverKey: Any? = Unit,
 ) {
     val container = LocalAppContainer.current
     val platformContext = LocalPlatformContext.current
     val sleepTimerController = container?.sleepTimer
     val sleepTimerState = sleepTimerController?.state?.collectAsStateWithLifecycle()?.value ?: SleepTimerState()
     val detailAutoPlay = container?.settings?.detailAutoPlay?.collectAsStateWithLifecycle()?.value ?: true
+    val loadingStyle by (container?.settings?.playerLoadingStyle?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(PlayerLoadingStyle.ACCENT_RING) })
+    val superResolution = container?.settings?.superResolution?.collectAsStateWithLifecycle()?.value
+        ?: erl.bilico.data.settings.SuperResolutionSettings()
     val zoomState = rememberPlayerZoomState()
     val haptic = rememberCouiHaptic()
     val screenLock = rememberPlayerScreenLockState(fullscreen = fullscreen, inPipMode = inPipMode)
@@ -167,6 +179,7 @@ internal fun VideoPlayer(
     var speedEndMargin by remember { mutableStateOf(120.dp) }
     var qualityEndMargin by remember { mutableStateOf(64.dp) }
     var subtitleEndMargin by remember { mutableStateOf(176.dp) }
+    var superResolutionEndMargin by remember { mutableStateOf(64.dp) }
     var composerFocused by remember { mutableStateOf(false) }
     var scrubbingPositionMs by remember { mutableStateOf<Long?>(null) }
     var prevFullscreen by remember { mutableStateOf(fullscreen) }
@@ -272,7 +285,6 @@ internal fun VideoPlayer(
         isPlaying = isPlaying,
     )
     val isTop = LocalRouteIsTop.current
-    val keepSurface = LocalRouteKeepSurface.current
     val minimized = LocalRouteMinimized.current
     val frozenVideo = LocalStageFrozenVideo.current
     val stagePlayerVisible = LocalStagePlayerVisible.current
@@ -295,6 +307,18 @@ internal fun VideoPlayer(
         onSelectSubtitle = { onSelectSubtitle(it); activeMenu = PlayerPopupMenu.NONE },
     )
     val preferSurfaceView = container?.settings?.preferSurfaceView?.collectAsStateWithLifecycle()?.value ?: false
+    val superResolutionMenuItems = remember(superResolution) {
+        SuperResolutionMode.entries.map { mode ->
+            CouiMenuItem(
+                label = mode.label,
+                selected = mode == superResolution.mode,
+                onClick = {
+                    container?.settings?.setSuperResolutionMode(mode)
+                    activeMenu = PlayerPopupMenu.NONE
+                },
+            )
+        }
+    }
     val stageOpaquePlayer = LocalStageOpaquePlayer.current
     val stageVideoAspect = LocalStageVideoAspect.current
     val stageModifier = if (stageOpaquePlayer && stagePlayerVisible) modifier.background(Color.Black) else modifier
@@ -306,7 +330,7 @@ internal fun VideoPlayer(
                 .fillMaxSize()
                 .layerBackdropIf(captureMenuBackdrop, menuBackdrop),
         ) {
-            if (!minimized && !frozenVideo && stagePlayerVisible && !audioOnly && keepSurface) {
+            if (!minimized && !frozenVideo && stagePlayerVisible && !audioOnly) {
                 Box(
                     modifier = Modifier.fillMaxSize().clipToBounds(),
                     contentAlignment = Alignment.Center,
@@ -384,6 +408,7 @@ internal fun VideoPlayer(
                         hapticEnabled = hapticEnabled,
                         volumeBrightnessEnabled = volumeBrightnessEnabled,
                         fullscreenHintEnabled = fullscreenHintEnabled,
+                        stepSettings = stepSettings,
                         onTap = { offset ->
                             val hit = if (selectedDanmaku == null && danmakuActions != null) {
                                 danmakuInteraction.hitTest?.invoke(offset)
@@ -448,6 +473,7 @@ internal fun VideoPlayer(
                         portraitMoreMenu = {
                             PlayerMoreMenu(
                                 onShare = onShare, onCast = onCast, onDownload = onDownload, onSelectLine = onSelectLine,
+                                activeCdnId = activeCdnId, onSelectCdn = onSelectCdn,
                                 audioOnly = audioOnly, onToggleAudioOnly = onToggleAudioOnly,
                                 onReportVideo = onReportVideo, playbackEndMode = playbackEndMode,
                                 onSelectPlaybackEndMode = onSelectPlaybackEndMode,
@@ -461,7 +487,17 @@ internal fun VideoPlayer(
                 )
             }
 
-            PlayerStateOverlay(errorMessage = errorMessage, isBuffering = isBuffering, inPipMode = inPipMode, onRetry = onRetry)
+            PlayerStateOverlay(
+                errorMessage = errorMessage,
+                isBuffering = isBuffering,
+                inPipMode = inPipMode,
+                onRetry = onRetry,
+                loadingStyle = loadingStyle,
+                coverUrl = coverUrl,
+                isPlaying = isPlaying,
+                coverKey = coverKey,
+                topCuePadding = if (fullscreen && !portraitFullscreen) 16.dp else portraitTopPad + 14.dp,
+            )
 
             if (!inPipMode && !liveMode) {
                 val bottomChromePad = when {
@@ -549,6 +585,9 @@ internal fun VideoPlayer(
                 subtitleLabel = subtitleLabel,
                 speed = speed,
                 qualityLabel = qualityLabel,
+                superResolutionEnabled = superResolution.enabled,
+                superResolutionActive = superResolution.activeMode != SuperResolutionMode.OFF,
+                superResolutionModeLabel = superResolution.mode.label,
                 onSelectLine = onSelectLine,
                 onSuperChatsClick = onSuperChatsClick?.let { open -> { controlsVisible = false; open() } },
                 superChatCount = superChatCount,
@@ -560,12 +599,14 @@ internal fun VideoPlayer(
                 episodesMenuItems = episodesMenuItems,
                 speedMenuItems = speedMenuItems,
                 qualityMenuItems = qualityMenuItems,
+                superResolutionMenuItems = superResolutionMenuItems,
                 subtitleMenuItems = subtitleMenuItems,
                 stageCoords = { stageCoordsRef[0] },
                 onEpisodesEndChange = { episodesEndMargin = it },
                 onSubtitleEndChange = { subtitleEndMargin = it },
                 onSpeedEndChange = { speedEndMargin = it },
                 onQualityEndChange = { qualityEndMargin = it },
+                onSuperResolutionEndChange = { superResolutionEndMargin = it },
                 onToggleFullscreen = onToggleFullscreen,
             )
         }
@@ -579,6 +620,7 @@ internal fun VideoPlayer(
                 onHideControls = { controlsVisible = false }, playbackEndMode = playbackEndMode,
                 onSelectPlaybackEndMode = onSelectPlaybackEndMode,
                 onShare = onShare, onCast = onCast, onDownload = onDownload, onSelectLine = onSelectLine,
+                activeCdnId = activeCdnId, onSelectCdn = onSelectCdn,
                 audioOnly = audioOnly, onToggleAudioOnly = onToggleAudioOnly,
                 onReportVideo = onReportVideo, onSubmitSponsor = onSubmitSponsor,
                 onShowStats = { activeMenu = PlayerPopupMenu.NONE; statsVisible = true },
@@ -589,8 +631,10 @@ internal fun VideoPlayer(
                 onToggleDetailAutoPlay = toggleDetailAutoPlay,
                 episodesMenuItems = episodesMenuItems, speedMenuItems = speedMenuItems,
                 qualityMenuItems = qualityMenuItems, subtitleMenuItems = subtitleMenuItems,
+                superResolutionMenuItems = superResolutionMenuItems,
                 episodesEndMargin = episodesEndMargin, speedEndMargin = speedEndMargin,
                 qualityEndMargin = qualityEndMargin, subtitleEndMargin = subtitleEndMargin,
+                superResolutionEndMargin = superResolutionEndMargin,
                 speedLocked = speedLocked, onToggleSpeedLock = onToggleSpeedLock,
             )
         }

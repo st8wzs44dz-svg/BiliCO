@@ -50,6 +50,8 @@ import erl.bilico.data.model.DynamicItemUi
 import erl.bilico.data.model.DynamicKind
 import erl.bilico.data.model.DynamicVideoCard
 import erl.bilico.data.util.Formatters
+import erl.bilico.data.util.VideoAspectCache
+import erl.bilico.ui.components.PortraitVideoCoverBadge
 import erl.bilico.feature.comment.LikeFilledIcon
 import erl.bilico.feature.comment.LikeOutlineIcon
 import erl.bilico.ui.ExpandOrigin
@@ -70,8 +72,8 @@ import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.preciseClickAnchor
 import io.github.suqi8.coui.kmp.basic.rememberPreciseClickState
 import io.github.suqi8.coui.kmp.icon.COUIIcons
-import io.github.suqi8.coui.kmp.icon.extended.Community
 import io.github.suqi8.coui.kmp.icon.extended.Share
+import io.github.suqi8.coui.kmp.icon.line.Comment
 import io.github.suqi8.coui.kmp.theme.COUITheme
 
 private val ForwardCardShape = SquircleShape(10.dp)
@@ -283,7 +285,7 @@ internal fun DynamicCard(
             }
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 DynamicStatAction(
-                    icon = COUIIcons.Community,
+                    icon = COUIIcons.Line.Comment,
                     label = "评论",
                     count = item.commentCount,
                     onClick = { onOpenDynamic(item, cardOrigin) },
@@ -424,6 +426,12 @@ private fun DynamicVideoCardView(
                 url = coverUrl,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
+            )
+            PortraitVideoCoverBadge(
+                isPortrait = VideoAspectCache.isPortrait(video.bvid, video.aspect),
+                edgePadding = 6.dp,
+                iconSize = 13.dp,
+                cornerRadius = 5.dp,
             )
             if (video.durationText.isNotBlank()) {
                 Text(

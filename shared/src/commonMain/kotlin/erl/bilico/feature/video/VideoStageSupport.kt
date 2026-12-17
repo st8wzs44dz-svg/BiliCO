@@ -43,10 +43,19 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import erl.bilico.data.settings.IosFullscreenMode
+import erl.bilico.di.LocalAppContainer
 import erl.bilico.platform.PlatformContext
 import erl.bilico.platform.PlatformOrientation
+import erl.bilico.platform.UnspecifiedExitBehavior
+import erl.bilico.platform.awaitWindowLandscapeOrientation
 import erl.bilico.platform.currentWindowLandscapeOrientation
+import erl.bilico.platform.platformRotatesFullscreenInPlace
+import erl.bilico.platform.platformSupportsInPlaceFullscreenOption
+import erl.bilico.platform.predictUnspecifiedExitBehavior
 import erl.bilico.platform.setScreenOrientation
+import erl.bilico.platform.syncPlatformIosFullscreenSmoothTransition
 import erl.bilico.platform.useEdgeSwipeBackOverlay
 import erl.bilico.platform.useNativeFullscreenRotation
 import erl.bilico.player.BiliPlayer
@@ -73,15 +82,20 @@ internal class StageDanmakuCompensation(
     private val fullscreenProvider: () -> Boolean,
     private val progressProvider: () -> Float,
     private val scaleProvider: () -> Float?,
+    private val splitTransitionActiveProvider: () -> Boolean = { false },
 ) {
     var portraitWidthPx: Int = 0
     var portraitHeightPx: Int = 0
+    var splitTargetWidthPx: Int = 0
+    var splitTargetHeightPx: Int = 0
 
     fun usePortraitBox(): Boolean {
         if (!activeProvider()) return false
         val p = progressProvider()
         return if (fullscreenProvider()) p < ENTER_DANMAKU_SWITCH_PROGRESS else p <= EXIT_DANMAKU_SWITCH_PROGRESS
     }
+
+    fun useSplitTargetBox(): Boolean = !usePortraitBox() && splitTransitionActiveProvider()
 
     fun alpha(): Float {
         if (!activeProvider()) return 1f
@@ -115,6 +129,23 @@ internal class StageDanmakuCompensation(
 
 internal val LocalStageDanmakuCompensation = staticCompositionLocalOf<StageDanmakuCompensation?> { null }
 
+@Stable
+internal class StageSubtitleCompensation(
+    private val inStageProvider: () -> Boolean,
+    private val activeProvider: () -> Boolean,
+    private val progressProvider: () -> Float,
+    private val scaleProvider: () -> Float?,
+    private val trimYProvider: () -> Float,
+) {
+    fun inStage(): Boolean = inStageProvider()
+    fun isActive(): Boolean = activeProvider()
+    fun stageProgress(): Float = progressProvider()
+    fun currentScale(): Float? = if (activeProvider()) scaleProvider() else null
+    fun bottomClipInsetPx(): Float = if (activeProvider()) trimYProvider() else 0f
+}
+
+internal val LocalStageSubtitleCompensation = staticCompositionLocalOf<StageSubtitleCompensation?> { null }
+
 internal val LocalStageOpaquePlayer = staticCompositionLocalOf { true }
 
 internal val LocalStageVideoAspect = compositionLocalOf { 0f }
@@ -135,6 +166,8 @@ internal val LocalDetailTopRowVisible = staticCompositionLocalOf { false }
 
 internal val LocalStageSplitLandscape = staticCompositionLocalOf { false }
 
+internal val LocalStageSplitHasBelowContent = staticCompositionLocalOf { false }
+
 @Composable
 internal fun BoxScope.CollapsedBarSlot(
     visible: Boolean,
@@ -143,16 +176,49 @@ internal fun BoxScope.CollapsedBarSlot(
     if (visible) content()
 }
 
+internal data class FullscreenRotationPolicy(
+    val rotateInPlace: Boolean,
+    val nativeRotation: Boolean,
+)
+
+@Composable
+internal fun rememberFullscreenRotationPolicy(): FullscreenRotationPolicy {
+    if (!platformSupportsInPlaceFullscreenOption) {
+        return FullscreenRotationPolicy(
+            rotateInPlace = platformRotatesFullscreenInPlace,
+            nativeRotation = useNativeFullscreenRotation,
+        )
+    }
+    val mode = LocalAppContainer.current?.settings?.iosFullscreenMode
+        ?.collectAsStateWithLifecycle()?.value ?: IosFullscreenMode.SMOOTH_SYSTEM
+    LaunchedEffect(mode) {
+        syncPlatformIosFullscreenSmoothTransition(mode == IosFullscreenMode.SMOOTH_SYSTEM)
+    }
+    return when (mode) {
+        IosFullscreenMode.IN_PLACE -> FullscreenRotationPolicy(
+            rotateInPlace = true,
+            nativeRotation = false,
+        )
+        IosFullscreenMode.SMOOTH_SYSTEM,
+        IosFullscreenMode.DIRECT_SYSTEM,
+        -> FullscreenRotationPolicy(
+            rotateInPlace = false,
+            nativeRotation = true,
+        )
+    }
+}
+
 @Composable
 internal fun StageScreenLockOrientationEffect(
     fullscreen: Boolean,
     screenLocked: Boolean,
     portraitStage: Boolean,
+    rotatesInPlace: Boolean,
     angle: Animatable<Float, AnimationVector1D>,
     context: PlatformContext,
     onSyncLockedSide: (Int) -> Unit,
 ) {
-    LaunchedEffect(fullscreen, screenLocked, context) {
+    LaunchedEffect(fullscreen, screenLocked, rotatesInPlace, context) {
         if (!fullscreen || !screenLocked) return@LaunchedEffect
         val lockedOrientation = if (portraitStage) {
             PlatformOrientation.Portrait
@@ -171,7 +237,9 @@ internal fun StageScreenLockOrientationEffect(
             }
             else -> Unit
         }
-        setScreenOrientation(context, lockedOrientation)
+        if (!rotatesInPlace) {
+            setScreenOrientation(context, lockedOrientation)
+        }
     }
 }
 
@@ -183,18 +251,58 @@ internal fun LandscapeFlipEffect(
     portraitStage: Boolean,
     surfaceViewPlayer: Boolean,
     screenLocked: Boolean,
+    rotatesInPlace: Boolean,
+    nativeRotation: Boolean,
     progress: Animatable<Float, AnimationVector1D>,
     angle: Animatable<Float, AnimationVector1D>,
     reorient: Animatable<Float, AnimationVector1D>,
     context: PlatformContext,
     frameHolder: StageFrameHolder,
+    onFlipSettlingChange: (target: PlatformOrientation?, settled: Boolean) -> Unit = { _, _ -> },
 ) {
-    LaunchedEffect(landscapeSide, fullscreen, windowLandscape, portraitStage, surfaceViewPlayer, screenLocked) {
+    LaunchedEffect(
+        landscapeSide,
+        fullscreen,
+        windowLandscape,
+        portraitStage,
+        surfaceViewPlayer,
+        screenLocked,
+        rotatesInPlace,
+        nativeRotation,
+    ) {
         if (screenLocked) {
+            onFlipSettlingChange(null, false)
             reorient.snapTo(0f)
             return@LaunchedEffect
         }
-        if (useNativeFullscreenRotation) {
+        if (rotatesInPlace) {
+            onFlipSettlingChange(null, false)
+            // 竖屏窗口内原地旋转：把机身翻到另一侧时，画面跟着原路转 180°，不改窗口方向。
+            if (portraitStage || !fullscreen || landscapeSide == 0 || progress.value < 0.999f) {
+                reorient.snapTo(0f)
+                return@LaunchedEffect
+            }
+            val target = sideToDegrees(landscapeSide)
+            val delta = target - angle.value
+            if (delta == 0f) {
+                reorient.snapTo(0f)
+                return@LaunchedEffect
+            }
+            try {
+                reorient.animateTo(
+                    delta,
+                    tween(COLOROS_VIDEO_ROTATE_DURATION_MS, easing = ColorOSMoveEase),
+                )
+            } catch (e: CancellationException) {
+                reorient.snapTo(0f)
+                throw e
+            }
+            angle.snapTo(target)
+            reorient.snapTo(0f)
+            return@LaunchedEffect
+        }
+        if (nativeRotation) {
+            onFlipSettlingChange(null, false)
             reorient.snapTo(0f)
             if (!portraitStage && fullscreen && landscapeSide != 0) {
                 val target = sideToDegrees(landscapeSide)
@@ -211,10 +319,12 @@ internal fun LandscapeFlipEffect(
             return@LaunchedEffect
         }
         val target = sideToDegrees(landscapeSide)
+        val targetOrientation = degreesToLandscapeOrientation(target)
         val delta = target - angle.value
         if (delta == 0f) {
+            onFlipSettlingChange(null, false)
             reorient.snapTo(0f)
-            setScreenOrientation(context, degreesToLandscapeOrientation(target))
+            setScreenOrientation(context, targetOrientation)
             return@LaunchedEffect
         }
         try {
@@ -222,13 +332,25 @@ internal fun LandscapeFlipEffect(
                 delta,
                 tween(COLOROS_VIDEO_ROTATE_DURATION_MS, easing = ColorOSMoveEase),
             )
+            // 动画播完后必须保持 reorient 在 ±180°，等系统窗口真正完成 180° 翻转后再归零，
+            // 避免提前 snapTo(0f) 在旧方向窗口上闪回旋转前的倒置画面。
+            onFlipSettlingChange(targetOrientation, false)
+            angle.snapTo(target)
+            setScreenOrientation(context, targetOrientation)
+            awaitWindowLandscapeOrientation(
+                context = context,
+                target = targetOrientation,
+                timeoutMs = ORIENTATION_SETTLE_TIMEOUT_MS,
+            ) {
+                onFlipSettlingChange(targetOrientation, true)
+            }
+            reorient.snapTo(0f)
+            onFlipSettlingChange(null, false)
         } catch (e: CancellationException) {
+            onFlipSettlingChange(null, false)
             reorient.snapTo(0f)
             throw e
         }
-        angle.snapTo(target)
-        setScreenOrientation(context, degreesToLandscapeOrientation(target))
-        reorient.snapTo(0f)
     }
 }
 
@@ -236,15 +358,21 @@ internal fun LandscapeFlipEffect(
 internal fun StageOrientationTransitionEffect(
     fullscreen: Boolean,
     portraitStage: Boolean,
+    isWideScreen: Boolean,
     screenLocked: Boolean,
     allowLandscape: Boolean,
+    orientationSensorActive: Boolean,
+    rotatesInPlace: Boolean,
+    nativeRotation: Boolean,
     progress: Animatable<Float, AnimationVector1D>,
     angle: Animatable<Float, AnimationVector1D>,
     frameHolder: StageFrameHolder,
     context: PlatformContext,
     windowLandscape: () -> Boolean,
+    landscapeSide: () -> Int,
     sideDegrees: () -> Float,
     surfaceViewPlayer: () -> Boolean,
+    onHoldSplitForPortraitChange: (Boolean) -> Unit,
     onSystemBarsVisible: (Boolean) -> Unit,
     onSyncStatusBar: () -> Unit,
 ) {
@@ -254,9 +382,20 @@ internal fun StageOrientationTransitionEffect(
         PlatformOrientation.Portrait
     }
     val stagePortrait = fullscreen && portraitStage
-    LaunchedEffect(fullscreen, stagePortrait, screenLocked, allowLandscape, context) {
+    LaunchedEffect(
+        fullscreen,
+        stagePortrait,
+        screenLocked,
+        allowLandscape,
+        isWideScreen,
+        rotatesInPlace,
+        nativeRotation,
+        context,
+    ) {
+        if (fullscreen) onHoldSplitForPortraitChange(true)
         if (fullscreen && screenLocked) return@LaunchedEffect
-        if (useNativeFullscreenRotation && (!fullscreen || !stagePortrait)) {
+        val animatePortraitExit = !fullscreen && portraitStage && !windowLandscape() && progress.value > 0.001f
+        if (nativeRotation && !animatePortraitExit && (!fullscreen || !stagePortrait)) {
             if (fullscreen) {
                 val targetOrientation = currentWindowLandscapeOrientation(context)
                     ?.takeIf { windowLandscape() }
@@ -274,6 +413,7 @@ internal fun StageOrientationTransitionEffect(
                         snapshotFlow { windowLandscape() }.first { !it }
                     }
                 }
+                onHoldSplitForPortraitChange(false)
                 onSystemBarsVisible(true)
                 onSyncStatusBar()
             }
@@ -282,24 +422,32 @@ internal fun StageOrientationTransitionEffect(
         if (fullscreen) {
             onSystemBarsVisible(false)
             if (stagePortrait) {
-                angle.snapTo(0f)
-                if (windowLandscape()) {
-                    setScreenOrientation(context, PlatformOrientation.Portrait)
+                if (allowLandscape && isWideScreen && windowLandscape()) {
+                    val activeOrientation = currentWindowLandscapeOrientation(context)
+                        ?: degreesToLandscapeOrientation(angle.value)
+                    angle.snapTo(if (activeOrientation == PlatformOrientation.LandscapeLeft) -90f else 90f)
                     progress.snapTo(1f)
-                    withTimeoutOrNull(ORIENTATION_SETTLE_TIMEOUT_MS) {
-                        snapshotFlow { windowLandscape() }.first { !it }
-                    }
-                    repeat(2) { withFrameNanos { } }
+                    setScreenOrientation(context, activeOrientation)
                 } else {
-                    if (progress.value <= 0.001f) {
+                    angle.snapTo(0f)
+                    if (windowLandscape()) {
+                        setScreenOrientation(context, PlatformOrientation.Portrait)
+                        progress.snapTo(1f)
+                        withTimeoutOrNull(ORIENTATION_SETTLE_TIMEOUT_MS) {
+                            snapshotFlow { windowLandscape() }.first { !it }
+                        }
                         repeat(2) { withFrameNanos { } }
+                    } else {
+                        if (progress.value <= 0.001f) {
+                            repeat(2) { withFrameNanos { } }
+                        }
+                        progress.animateTo(
+                            1f,
+                            tween(COLOROS_VIDEO_ROTATE_DURATION_MS, easing = ColorOSMoveEase),
+                        )
                     }
-                    progress.animateTo(
-                        1f,
-                        tween(COLOROS_VIDEO_ROTATE_DURATION_MS, easing = ColorOSMoveEase),
-                    )
+                    setScreenOrientation(context, PlatformOrientation.Portrait)
                 }
-                setScreenOrientation(context, PlatformOrientation.Portrait)
             } else if (!windowLandscape()) {
                 angle.snapTo(sideDegrees())
                 if (progress.value <= 0.001f) {
@@ -309,7 +457,9 @@ internal fun StageOrientationTransitionEffect(
                     1f,
                     tween(COLOROS_VIDEO_ROTATE_DURATION_MS, easing = ColorOSMoveEase),
                 )
-                setScreenOrientation(context, degreesToLandscapeOrientation(angle.value))
+                if (!rotatesInPlace) {
+                    setScreenOrientation(context, degreesToLandscapeOrientation(angle.value))
+                }
             } else {
                 val activeOrientation = currentWindowLandscapeOrientation(context)
                     ?: degreesToLandscapeOrientation(angle.value)
@@ -320,15 +470,38 @@ internal fun StageOrientationTransitionEffect(
         } else {
             if (windowLandscape()) {
                 angle.snapTo(if (portraitStage) 0f else angle.value)
-                progress.snapTo(if (allowLandscape) 0f else 1f)
-                setScreenOrientation(context, nonFullscreenOrientation)
-                if (!allowLandscape) {
-                    withTimeoutOrNull(ORIENTATION_SETTLE_TIMEOUT_MS) {
-                        snapshotFlow { windowLandscape() }.first { !it }
+                val exitBehavior = if (!allowLandscape) {
+                    UnspecifiedExitBehavior.RETURN_TO_PORTRAIT
+                } else {
+                    predictUnspecifiedExitBehavior(context, landscapeSide(), orientationSensorActive)
+                }
+                if (exitBehavior == UnspecifiedExitBehavior.STAY_LANDSCAPE) {
+                    progress.snapTo(0f)
+                    setScreenOrientation(context, nonFullscreenOrientation)
+                    onHoldSplitForPortraitChange(false)
+                } else {
+                    // C1, C4: 允许非视频横屏时，退出全屏若会切回竖屏，必须等窗口落定竖屏后再从 1f 播回半屏。
+                    progress.snapTo(1f)
+                    setScreenOrientation(context, nonFullscreenOrientation)
+                    val waitMs = if (exitBehavior == UnspecifiedExitBehavior.RETURN_TO_PORTRAIT) {
+                        ORIENTATION_SETTLE_TIMEOUT_MS
+                    } else {
+                        LANDSCAPE_EXIT_SETTLE_CHECK_MS
                     }
-                    repeat(2) { withFrameNanos { } }
+                    val settledPortrait = withTimeoutOrNull(waitMs) {
+                        snapshotFlow { windowLandscape() }.first { !it }
+                        true
+                    } ?: false
+                    if (settledPortrait) {
+                        onHoldSplitForPortraitChange(false)
+                        repeat(2) { withFrameNanos { } }
+                    } else {
+                        progress.snapTo(0f)
+                        onHoldSplitForPortraitChange(false)
+                    }
                 }
             } else {
+                onHoldSplitForPortraitChange(false)
                 if (portraitStage) angle.snapTo(0f)
                 setScreenOrientation(context, nonFullscreenOrientation)
             }
@@ -377,10 +550,11 @@ internal class VideoBarBackdrops(
     val detail: LayerBackdrop?,
     private val veiledDetail: Backdrop?,
     private val solid: Backdrop,
+    private val blurEnabled: Boolean,
 ) {
     var detailScrolled by mutableStateOf(false)
     val barMaterial: Backdrop?
-        get() = if (!BlurEffectsEnabled) null else if (detailScrolled) veiledDetail ?: detail else solid
+        get() = if (!blurEnabled) null else if (detailScrolled) veiledDetail ?: detail else solid
 }
 
 @Composable
@@ -439,15 +613,21 @@ private fun DrawScope.drawVideoFrameDstOver(frame: ImageBitmap) {
 
 @Composable
 internal fun rememberVideoBarBackdrops(pageBg: Color): VideoBarBackdrops {
-    val detail = if (BlurEffectsEnabled) rememberLayerBackdrop() else null
+    val blurEnabled = BlurEffectsEnabled
+    val detail = if (blurEnabled) rememberLayerBackdrop() else null
     val veiledDetail = rememberAppBarVeiledBackdrop(
         containerColor = pageBg,
         upstream = detail,
         scrollFraction = { 1f },
     )
     val solid = remember(pageBg) { SolidColorBackdrop(pageBg) }
-    return remember(detail, veiledDetail, solid) {
-        VideoBarBackdrops(detail = detail, veiledDetail = veiledDetail, solid = solid)
+    return remember(detail, veiledDetail, solid, blurEnabled) {
+        VideoBarBackdrops(
+            detail = detail,
+            veiledDetail = veiledDetail,
+            solid = solid,
+            blurEnabled = blurEnabled,
+        )
     }
 }
 
@@ -470,6 +650,7 @@ internal fun Modifier.stageCounterScale(): Modifier {
 internal fun Modifier.stageDanmakuLayer(): Modifier {
     val comp = LocalStageDanmakuCompensation.current ?: return this
     val usePortrait by remember(comp) { derivedStateOf { comp.usePortraitBox() } }
+    val useSplitTarget by remember(comp) { derivedStateOf { comp.useSplitTargetBox() } }
     return this
         .layout { measurable, constraints ->
             if (usePortrait && comp.portraitWidthPx > 0 && comp.portraitHeightPx > 0) {
@@ -478,6 +659,13 @@ internal fun Modifier.stageDanmakuLayer(): Modifier {
                 val placeable = measurable.measure(Constraints.fixed(targetW, targetH))
                 layout(constraints.maxWidth, constraints.maxHeight) {
                     placeable.place((constraints.maxWidth - targetW) / 2, 0)
+                }
+            } else if (useSplitTarget && comp.splitTargetWidthPx > 0 && comp.splitTargetHeightPx > 0) {
+                val targetW = comp.splitTargetWidthPx
+                val targetH = comp.splitTargetHeightPx
+                val placeable = measurable.measure(Constraints.fixed(targetW, targetH))
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    placeable.place((constraints.maxWidth - targetW) / 2, (constraints.maxHeight - targetH) / 2)
                 }
             } else {
                 val placeable = measurable.measure(constraints)
@@ -499,6 +687,11 @@ internal fun Modifier.stageDanmakuLayer(): Modifier {
                     scaleX = 1f
                     scaleY = 1f
                 }
+            } else if (useSplitTarget && comp.splitTargetWidthPx > 0 && size.width > 0f) {
+                val s = (size.width / comp.splitTargetWidthPx.toFloat()).coerceIn(0.25f, 2f)
+                transformOrigin = TransformOrigin.Center
+                scaleX = s
+                scaleY = s
             } else {
                 transformOrigin = TransformOrigin.Center
                 scaleX = 1f

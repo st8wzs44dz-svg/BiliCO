@@ -63,7 +63,9 @@ class AppContainer(context: PlatformContext) {
 
     val tokenRefresh = TokenRefreshHelper(client.passportApi, session)
 
-    val feed = FeedRepository(client.api, client.wbi, client.buvid, session, client.cookieStore, tokenRefresh, settings)
+    val blocks = BlockRepository(appContext, scope, client.api, client.buvid, session)
+
+    val feed = FeedRepository(client.api, client.wbi, client.buvid, session, client.cookieStore, tokenRefresh, settings, blocks)
 
     val video = VideoRepository(client.api, client.wbi, client.buvid, session, client.redirectHttp)
 
@@ -116,16 +118,17 @@ class AppContainer(context: PlatformContext) {
 
     val subtitles = SubtitleRepository(client.api, client.wbi, client.buvid, client.http)
 
-    val sponsorBlock = SponsorBlockRepository(client.http)
-
-    val blocks = BlockRepository(appContext, scope, client.api, client.buvid, session)
+    val sponsorBlock = SponsorBlockRepository(
+        http = client.http,
+        customServerProvider = { settings.sponsorServerUrl.value },
+    )
 
     val reports = ReportRepository(client.api, client.buvid, client.cookieStore, session)
 
     val dlna = DlnaCastController(appContext, scope, client, video, pgc, settings)
 
     val downloads = DownloadRepository(
-        appContext = appContext,
+        context = appContext,
         scope = scope,
         client = client,
         videoRepository = video,

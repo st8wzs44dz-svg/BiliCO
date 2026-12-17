@@ -30,6 +30,7 @@ data class RecommendItem(
     @SerialName("is_followed") val isFollowed: Int = 0,
     /** 商业推广信息；非空表示这条推荐是推广内容。 */
     @SerialName("business_info") val businessInfo: kotlinx.serialization.json.JsonElement? = null,
+    val dimension: VideoDimension? = null,
 )
 
 @Serializable
@@ -81,6 +82,7 @@ data class AppFeedItem(
     @SerialName("three_point") val threePoint: AppFeedThreePoint? = null,
     @SerialName("three_point_v2") val threePointV2: List<AppFeedThreePointV2> = emptyList(),
     @SerialName("ad_info") val adInfo: kotlinx.serialization.json.JsonElement? = null,
+    val dimension: VideoDimension? = null,
 )
 
 @Serializable
@@ -88,6 +90,7 @@ data class AppFeedArgs(
     @Serializable(with = FlexibleLongSerializer::class) val aid: Long = 0,
     @SerialName("up_id") @Serializable(with = FlexibleLongSerializer::class) val upId: Long = 0,
     @SerialName("up_name") val upName: String = "",
+    @Serializable(with = FlexibleIntSerializer::class) val tid: Int = 0,
 )
 
 @Serializable
@@ -120,6 +123,8 @@ data class AppFeedReason(
     @Serializable(with = FlexibleIntSerializer::class) val id: Int = 0,
     val name: String = "",
     val toast: String = "",
+    /** 部分理由（如「频道:xxx」）用 JSON 串再带一个针对该理由的标识，目前只用到 `tid`。 */
+    val extend: String = "",
 )
 
 @Serializable

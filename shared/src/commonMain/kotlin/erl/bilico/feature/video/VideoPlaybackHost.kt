@@ -98,7 +98,7 @@ internal fun VideoPlaybackEffects(
     onError: (String) -> Unit,
     onClearError: () -> Unit,
     onVideoAspectChanged: (Float) -> Unit,
-    onPromptAutoNextRecommend: ((FeedVideo) -> Unit)? = null,
+    onPromptAutoNextRecommend: ((AutoNextTarget) -> Unit)? = null,
     onCancelAutoNext: (() -> Unit)? = null,
 ) {
     val backgroundPlay by container.settings.backgroundPlay.collectAsStateWithLifecycle()
@@ -141,6 +141,7 @@ internal fun VideoPlaybackEffects(
             player = player,
             viewModel = viewModel,
             container = container,
+            bvid = bvid,
             onPlayingChanged = onPlayingChanged,
             onBufferingChanged = onBufferingChanged,
             onPlayIntentChanged = onPlayIntentChanged,
@@ -158,6 +159,7 @@ internal fun VideoPlaybackEffects(
                         state = state,
                         bvid = bvid,
                         blocks = container.blocks.snapshot.value,
+                        popupIncludesSelections = container.settings.autoNext.popupIncludesSelections.value,
                         onPromptAutoNextRecommend = onPromptAutoNextRecommend,
                         onAutoNavigateVideo = { pendingAutoPlayBvid = it },
                     )
@@ -190,12 +192,7 @@ internal fun VideoPlaybackEffects(
 
     LaunchedEffect(player, bvid, state.source, isTop, audioOnly) {
         if (!isTop) return@LaunchedEffect
-        val switchedFromOrb = PlaybackBridge.consumeRouteSwitchMute(player)
-        if (switchedFromOrb) {
-            player.stop()
-            player.clearMediaItems()
-            PlaybackBridge.activeMediaId = ""
-        }
+        PlaybackBridge.resetPlayerIfSwitchingRoute(player, bvid)
         val source = state.source ?: return@LaunchedEffect
         val currentAttempts = attempts ?: return@LaunchedEffect
         val effectiveAudioOnly = audioOnly && !source.audioUrl.isNullOrBlank()
@@ -204,6 +201,7 @@ internal fun VideoPlaybackEffects(
             PlaybackBridge.activeMediaId == mediaId
         ) {
             loadedCid = state.selectedCid
+            PlaybackBridge.markRouteOwner(player, bvid)
             currentAttempts.adopt(source, headers, mediaId, effectiveAudioOnly)
             if (interruptedByNavPush && !player.playWhenReady) {
                 player.play()
@@ -237,6 +235,7 @@ internal fun VideoPlaybackEffects(
         interruptedByNavPush = false
         loadedCid = state.selectedCid
         onClearError()
+        PlaybackBridge.markRouteOwner(player, bvid)
         PlaybackBridge.activeMediaId = mediaId
         currentAttempts.start(source, headers, resumeAt, mediaId, playWhenReady = shouldPlay, audioOnly = effectiveAudioOnly)
         if (!switchingAudioMode && resumeAt > 0L) viewModel.consumeResumePosition()

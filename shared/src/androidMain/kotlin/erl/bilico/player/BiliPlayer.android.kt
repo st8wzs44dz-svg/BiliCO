@@ -3,6 +3,7 @@ package erl.bilico.player
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import android.media.MediaCodecList
 import android.net.Uri
 import android.os.Build
 import android.view.Gravity
@@ -22,8 +23,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.viewinterop.AndroidView
+import erl.bilico.ui.LocalNavEntry
+import erl.bilico.ui.LocalNavState
 import erl.bilico.ui.LocalRouteIsTop
 import erl.bilico.ui.LocalRouteKeepSurface
+import erl.bilico.ui.isPlayback
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -43,6 +47,7 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.effect.Anime4KEffect
 import androidx.media3.ui.AspectRatioFrameLayout
 import erl.bilico.platform.AndroidBiliDns
 import erl.bilico.platform.PlatformContext
@@ -117,12 +122,27 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
     internal var attachedFallbackView: ImageView? = null
 
     @Volatile
+    internal var attachedBlackCoverView: View? = null
+
+    @Volatile
     internal var lastFrameBitmap: Bitmap? = null
 
     @Volatile
     internal var hasRenderedFrameOnSurface: Boolean = false
 
+    @Volatile
+    internal var awaitingFreshMedia: Boolean = false
+
+    private var mediaGeneration: Long = 0L
+
+    @Volatile
+    private var activeMediaGeneration: Long = -1L
+
     private var isLiveMedia: Boolean = false
+    private var superResolutionMode: Int = 0
+
+    /** 视频特效管线（PlaybackVideoGraphWrapper）是否已经装进当前 ExoPlayer；装上后画面尺寸等回调走特效管线，所以只在真正开超分时才装。 */
+    private var effectsPipelineInstalled: Boolean = false
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(
         appContext,
@@ -161,20 +181,28 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
 
     private val internalListener = object : Player.Listener {
         override fun onRenderedFirstFrame() {
+            val currentTag = exoPlayer.currentMediaItem?.localConfiguration?.tag
+            if (awaitingFreshMedia || activeMediaGeneration < 0L || currentTag != activeMediaGeneration) return
             hasRenderedFrameOnSurface = true
             hideFallbackView()
             lastFrameBitmap = null
+            syncSurfaceCover()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying) {
-                if (hasRenderedFrameOnSurface) {
-                    hideFallbackView()
-                    lastFrameBitmap = null
-                }
-            } else if (hasRenderedFrameOnSurface) {
-                if (!(exoPlayer.playbackState == Player.STATE_ENDED && lastFrameBitmap != null)) {
-                    captureLastFrame(force = true)
+            val currentTag = exoPlayer.currentMediaItem?.localConfiguration?.tag
+            val matchesActiveMedia = activeMediaGeneration >= 0L && currentTag == activeMediaGeneration
+            if (!awaitingFreshMedia && matchesActiveMedia) {
+                if (isPlaying) {
+                    if (hasRenderedFrameOnSurface) {
+                        hideFallbackView()
+                        lastFrameBitmap = null
+                        syncSurfaceCover()
+                    }
+                } else if (hasRenderedFrameOnSurface) {
+                    if (!(exoPlayer.playbackState == Player.STATE_ENDED && lastFrameBitmap != null)) {
+                        captureLastFrame(force = true)
+                    }
                 }
             }
             listeners.forEach { it.onIsPlayingChanged(isPlaying) }
@@ -185,7 +213,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_ENDED) {
+            if (playbackState == Player.STATE_ENDED && !awaitingFreshMedia) {
                 if (hasRenderedFrameOnSurface) {
                     captureLastFrame(force = true)
                 } else {
@@ -268,9 +296,12 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
             baseFactory
         }
 
+        val generation = ++mediaGeneration
+        activeMediaGeneration = generation
         val videoItem = MediaItem.Builder()
             .setUri(Uri.parse(videoUrl))
             .setMediaId(videoUrl)
+            .setTag(generation)
             .build()
 
         val isHls = videoUrl.contains(".m3u8", ignoreCase = true)
@@ -288,23 +319,69 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         }
 
         isLiveMedia = isLive
+        awaitingFreshMedia = true
         clearFallbackFrame()
+        if (exoPlayer.playbackState != Player.STATE_IDLE) {
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+        }
         if (isLive) {
             exoPlayer.setMediaSource(mediaSource)
             exoPlayer.seekToDefaultPosition()
         } else {
             exoPlayer.setMediaSource(mediaSource, startPositionMs.coerceAtLeast(0L))
         }
+        attachedTextureView?.let { exoPlayer.setVideoTextureView(it) }
+        attachedSurfaceView?.let { exoPlayer.setVideoSurfaceView(it) }
+        awaitingFreshMedia = false
         exoPlayer.playWhenReady = playWhenReady
+        if (!isLive && superResolutionMode > 0) installSuperResolutionEffect()
         exoPlayer.prepare()
     }
 
+    actual fun prepareForMediaSwitch() {
+        mediaGeneration++
+        activeMediaGeneration = -1L
+        awaitingFreshMedia = true
+        attachedTextureView?.let { exoPlayer.clearVideoTextureView(it) }
+        attachedSurfaceView?.let { exoPlayer.clearVideoSurfaceView(it) }
+        clearFallbackFrame()
+    }
+
+    actual fun prepareForPoolReuse() {
+        awaitingFreshMedia = false
+        isLiveMedia = false
+        mediaGeneration++
+        activeMediaGeneration = -1L
+        attachedTextureView?.let { exoPlayer.clearVideoTextureView(it) }
+        attachedSurfaceView?.let { exoPlayer.clearVideoSurfaceView(it) }
+        clearFallbackFrame()
+        attachedTextureView = null
+        attachedSurfaceView = null
+        attachedAspectLayout = null
+        attachedFallbackView = null
+        attachedBlackCoverView = null
+        _videoSize = VideoDimensions()
+        pixelWidthHeightRatio = 1f
+        exoPlayer.playWhenReady = false
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        exoPlayer.volume = 1f
+        exoPlayer.setPlaybackSpeed(1f)
+        superResolutionMode = 0
+        clearSuperResolutionEffect()
+    }
+
     actual fun clearMediaItems() {
+        mediaGeneration++
+        activeMediaGeneration = -1L
         clearFallbackFrame()
         exoPlayer.clearMediaItems()
     }
 
     actual fun stop() {
+        mediaGeneration++
+        activeMediaGeneration = -1L
         clearFallbackFrame()
         exoPlayer.stop()
     }
@@ -340,6 +417,33 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         }
     }
 
+    actual fun setSuperResolutionMode(mode: Int) {
+        val next = mode.coerceIn(0, 2)
+        if (next == superResolutionMode) return
+        superResolutionMode = next
+        if (isLiveMedia) return
+        if (next > 0) {
+            val needsRestart = !effectsPipelineInstalled && exoPlayer.mediaItemCount > 0
+            installSuperResolutionEffect()
+            // 特效管线只能在渲染器启用时建立：首次开超分时重新 prepare 一次，位置与播放状态保持不变。
+            if (needsRestart) {
+                exoPlayer.stop()
+                exoPlayer.prepare()
+            }
+        } else if (effectsPipelineInstalled) {
+            exoPlayer.setVideoEffects(emptyList())
+        }
+    }
+
+    private fun installSuperResolutionEffect() {
+        effectsPipelineInstalled = true
+        exoPlayer.setVideoEffects(listOf(Anime4KEffect(quality = superResolutionMode >= 2)))
+    }
+
+    private fun clearSuperResolutionEffect() {
+        if (!effectsPipelineInstalled) return
+        exoPlayer.setVideoEffects(emptyList())
+    }
     actual fun addListener(listener: BiliPlayerListener) {
         listeners.addIfAbsent(listener)
     }
@@ -349,6 +453,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
     }
 
     actual fun captureCurrentFrame(): ImageBitmap? {
+        if (awaitingFreshMedia) return null
         if (hasRenderedFrameOnSurface) {
             val tv = attachedTextureView
             if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
@@ -359,6 +464,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
     }
 
     actual fun release() {
+        awaitingFreshMedia = false
         attachedTextureView?.let { exoPlayer.clearVideoTextureView(it) }
         clearFallbackFrame()
         attachedTextureView = null
@@ -366,8 +472,10 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         attachedSurfaceView = null
         attachedAspectLayout = null
         attachedFallbackView = null
+        attachedBlackCoverView = null
         exoPlayer.removeListener(internalListener)
         listeners.clear()
+        clearSuperResolutionEffect()
         exoPlayer.release()
     }
 
@@ -375,50 +483,73 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         aspectLayout: AspectRatioFrameLayout,
         textureView: TextureView,
         fallbackView: ImageView,
+        blackCoverView: View,
     ) {
         val previousTv = attachedTextureView
-        if (previousTv != null && previousTv !== textureView) {
+        if (!awaitingFreshMedia && previousTv != null && previousTv !== textureView) {
             preserveFrameBeforeDetach(previousTv)
         }
         hasRenderedFrameOnSurface = false
+        if (awaitingFreshMedia) {
+            lastFrameBitmap = null
+        }
         attachedAspectLayout = aspectLayout
         attachedTextureView = textureView
         attachedSurfaceView = null
         attachedFallbackView = fallbackView
+        attachedBlackCoverView = blackCoverView
         val dim = _videoSize
         if (dim.width > 0 && dim.height > 0) {
             aspectLayout.setAspectRatio((dim.width.toFloat() * pixelWidthHeightRatio) / dim.height.toFloat())
         }
-        exoPlayer.setVideoTextureView(textureView)
+        if (awaitingFreshMedia) {
+            if (previousTv != null) {
+                exoPlayer.clearVideoTextureView(previousTv)
+            }
+        } else {
+            exoPlayer.setVideoTextureView(textureView)
+        }
         syncFallbackViewVisibility()
     }
 
     internal fun detachSurface(textureView: TextureView) {
         if (attachedTextureView !== textureView) return
-        preserveFrameBeforeDetach(textureView)
+        if (!awaitingFreshMedia) {
+            preserveFrameBeforeDetach(textureView)
+        }
         hasRenderedFrameOnSurface = false
         exoPlayer.clearVideoTextureView(textureView)
         attachedTextureView = null
         attachedAspectLayout = null
         attachedFallbackView = null
+        attachedBlackCoverView = null
     }
 
     internal fun onSurfaceDetachedFromWindow(textureView: TextureView) {
         if (attachedTextureView !== textureView) return
-        preserveFrameBeforeDetach(textureView)
+        if (!awaitingFreshMedia) {
+            preserveFrameBeforeDetach(textureView)
+        }
         hasRenderedFrameOnSurface = false
         syncFallbackViewVisibility()
     }
 
     internal fun syncFallbackViewVisibility() {
-        val view = attachedFallbackView ?: return
-        val frame = lastFrameBitmap
-        if (!hasRenderedFrameOnSurface && frame != null) {
+        val view = attachedFallbackView
+        val frame = if (awaitingFreshMedia) null else lastFrameBitmap
+        if (!hasRenderedFrameOnSurface && frame != null && view != null) {
             view.setImageBitmap(frame)
             view.visibility = View.VISIBLE
         } else {
             hideFallbackView()
         }
+        syncSurfaceCover()
+    }
+
+    private fun syncSurfaceCover() {
+        val cover = attachedBlackCoverView ?: return
+        val showCover = awaitingFreshMedia || (!hasRenderedFrameOnSurface && lastFrameBitmap == null)
+        cover.visibility = if (showCover) View.VISIBLE else View.GONE
     }
 
     private fun hideFallbackView() {
@@ -432,10 +563,11 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         hasRenderedFrameOnSurface = false
         lastFrameBitmap = null
         hideFallbackView()
+        syncSurfaceCover()
     }
 
     private fun preserveFrameBeforeDetach(textureView: TextureView) {
-        if (!hasRenderedFrameOnSurface) return
+        if (awaitingFreshMedia || !hasRenderedFrameOnSurface) return
         if (exoPlayer.playbackState == Player.STATE_ENDED && lastFrameBitmap != null) return
         val isFull = maxOf(textureView.width, textureView.height) >= MIN_FULL_CAPTURE_EDGE_PX
         captureLastFrame(force = lastFrameBitmap == null || isFull)
@@ -516,6 +648,7 @@ private class SurfaceViews(
     val aspectLayout: AspectRatioFrameLayout,
     val textureView: TextureView,
     val fallbackView: ImageView,
+    val blackCoverView: View,
 )
 
 private class PlayerTextureView(
@@ -541,6 +674,11 @@ actual fun BiliPlayerSurface(
     val alphaProvider = LocalPlayerSurfaceAlpha.current
     val isTop = LocalRouteIsTop.current
     val keepSurface = LocalRouteKeepSurface.current
+    val nav = LocalNavState.current
+    val navEntry = LocalNavEntry.current
+    val otherPlaybackExiting = nav != null && navEntry != null && nav.stack.any {
+        it !== navEntry && it.route.isPlayback() && it.exiting
+    }
     val useSurfaceView = hdrVideo || preferSurfaceView
     key(useSurfaceView) {
         if (useSurfaceView) {
@@ -585,6 +723,7 @@ actual fun BiliPlayerSurface(
                         player.attachedSurfaceView = sv
                         player.attachedTextureView = null
                         player.attachedFallbackView = null
+                        player.attachedBlackCoverView = null
                         player.exoPlayer.setVideoSurfaceView(sv)
                     }
                     aspectLayout.addView(surfaceView)
@@ -609,13 +748,14 @@ actual fun BiliPlayerSurface(
                     if (dim.width > 0 && dim.height > 0) {
                         aspectLayout.setAspectRatio((dim.width.toFloat() * player.pixelWidthHeightRatio) / dim.height.toFloat())
                     }
-                    val shouldAttach = keepSurface || isTop
+                    val shouldAttach = (keepSurface || isTop) && !otherPlaybackExiting
                     if (shouldAttach && player.attachedSurfaceView !== surfaceView) {
                         ownSurfaceView[0] = surfaceView
                         player.attachedAspectLayout = aspectLayout
                         player.attachedSurfaceView = surfaceView
                         player.attachedTextureView = null
                         player.attachedFallbackView = null
+                        player.attachedBlackCoverView = null
                         player.exoPlayer.setVideoSurfaceView(surfaceView)
                     } else if (!shouldAttach && player.attachedSurfaceView === surfaceView) {
                         if (ownSurfaceView[0] === surfaceView) ownSurfaceView[0] = null
@@ -685,12 +825,21 @@ actual fun BiliPlayerSurface(
                         scaleType = ImageView.ScaleType.FIT_XY
                         visibility = View.GONE
                     }
+                    val blackCoverView = View(ctx).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        setBackgroundColor(AndroidColor.BLACK)
+                        visibility = View.VISIBLE
+                    }
                     aspectLayout.addView(textureView)
                     aspectLayout.addView(fallbackView)
                     container.addView(aspectLayout)
-                    container.tag = SurfaceViews(aspectLayout, textureView, fallbackView)
+                    container.addView(blackCoverView)
+                    container.tag = SurfaceViews(aspectLayout, textureView, fallbackView, blackCoverView)
                     ownTextureView[0] = textureView
-                    player.attachSurface(aspectLayout, textureView, fallbackView)
+                    player.attachSurface(aspectLayout, textureView, fallbackView, blackCoverView)
                     container
                 },
                 update = { container ->
@@ -704,11 +853,11 @@ actual fun BiliPlayerSurface(
                     if (dim.width > 0 && dim.height > 0) {
                         views.aspectLayout.setAspectRatio((dim.width.toFloat() * player.pixelWidthHeightRatio) / dim.height.toFloat())
                     }
-                    val shouldAttach = keepSurface || isTop
+                    val shouldAttach = (keepSurface || isTop) && !otherPlaybackExiting
                     if (shouldAttach) {
                         if (player.attachedTextureView !== views.textureView) {
                             ownTextureView[0] = views.textureView
-                            player.attachSurface(views.aspectLayout, views.textureView, views.fallbackView)
+                            player.attachSurface(views.aspectLayout, views.textureView, views.fallbackView, views.blackCoverView)
                         } else {
                             player.syncFallbackViewVisibility()
                         }
@@ -721,6 +870,7 @@ actual fun BiliPlayerSurface(
                     val alpha = alphaProvider().coerceIn(0f, 1f)
                     views.textureView.alpha = alpha
                     views.fallbackView.alpha = alpha
+                    views.blackCoverView.alpha = alpha
                 },
                 onRelease = { container ->
                     val views = container.tag as SurfaceViews
@@ -732,5 +882,18 @@ actual fun BiliPlayerSurface(
                 modifier = modifier,
             )
         }
+    }
+}
+
+internal actual val platformSupportsMediaPrewarm: Boolean = true
+
+@OptIn(UnstableApi::class)
+internal actual fun prewarmMediaSubsystem(context: PlatformContext) {
+    runCatching {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        sharedMediaOkHttpClient.connectionPool
+        ExoPlayer.Builder::class.java
+        DefaultLoadControl::class.java
+        ProgressiveMediaSource::class.java
     }
 }

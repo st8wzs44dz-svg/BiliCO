@@ -111,40 +111,46 @@ class BiliClient(
         install(biliCookieAndHeaderPlugin)
     }
 
-    private val anonymousHttp: HttpClient = createPlatformHttpClient {
-        install(ContentNegotiation) { json(biliJson) }
-        install(HttpTimeout) {
-            connectTimeoutMillis = 10_000
-            requestTimeoutMillis = 15_000
-            socketTimeoutMillis = 15_000
+    private val anonymousHttp: HttpClient by lazy {
+        createPlatformHttpClient {
+            install(ContentNegotiation) { json(biliJson) }
+            install(HttpTimeout) {
+                connectTimeoutMillis = 10_000
+                requestTimeoutMillis = 15_000
+                socketTimeoutMillis = 15_000
+            }
         }
     }
 
-    val redirectHttp: HttpClient = createPlatformHttpClient {
-        followRedirects = true
-        install(HttpTimeout) {
-            connectTimeoutMillis = 10_000
-            requestTimeoutMillis = 15_000
+    val redirectHttp: HttpClient by lazy {
+        createPlatformHttpClient {
+            followRedirects = true
+            install(HttpTimeout) {
+                connectTimeoutMillis = 10_000
+                requestTimeoutMillis = 15_000
+            }
+            install(biliCookieAndHeaderPlugin)
         }
-        install(biliCookieAndHeaderPlugin)
     }
 
-    private val passportHttp: HttpClient = createPlatformHttpClient {
-        followRedirects = false
-        install(ContentNegotiation) { json(biliJson) }
-        install(HttpTimeout) {
-            connectTimeoutMillis = 10_000
-            requestTimeoutMillis = 20_000
+    private val passportHttp: HttpClient by lazy {
+        createPlatformHttpClient {
+            followRedirects = false
+            install(ContentNegotiation) { json(biliJson) }
+            install(HttpTimeout) {
+                connectTimeoutMillis = 10_000
+                requestTimeoutMillis = 20_000
+            }
+            install(biliCookieAndHeaderPlugin)
+            install(passportAllowlistPlugin)
         }
-        install(biliCookieAndHeaderPlugin)
-        install(passportAllowlistPlugin)
     }
 
     val api: BiliApi = BiliApiImpl(http)
 
-    val anonymousApi: BiliApi = BiliApiImpl(anonymousHttp)
+    val anonymousApi: BiliApi by lazy { BiliApiImpl(anonymousHttp) }
 
-    val passportApi: PassportApi = PassportApiImpl(passportHttp)
+    val passportApi: PassportApi by lazy { PassportApiImpl(passportHttp) }
 
     val wbi = WbiKeyManager(context, api = { api })
     val buvid = BuvidManager(cookies = cookieStore, api = { api })

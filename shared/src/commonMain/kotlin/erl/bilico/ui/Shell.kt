@@ -44,6 +44,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -74,6 +79,7 @@ import erl.bilico.feature.feed.FeedScrollStates
 import erl.bilico.feature.feed.rememberFeedScrollStates
 import erl.bilico.feature.me.MeScreen
 import erl.bilico.feature.me.ProfileEditHost
+import erl.bilico.feature.rank.RANKING_SECTIONS
 import erl.bilico.feature.search.HomeSearchOverlay
 import erl.bilico.feature.search.SearchSortMenuHost
 import erl.bilico.feature.search.SearchViewModel
@@ -83,19 +89,19 @@ import erl.bilico.platform.PlatformBackHandler
 import erl.bilico.platform.showToast
 import erl.bilico.player.PlaybackBridge
 import io.github.suqi8.coui.kmp.anim.COUIInEase
+import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.anim.COUIOutEase
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.LocalPlatformBottomBarMaterialEnabled
 import io.github.suqi8.coui.kmp.basic.LocalTransitionFastGlass
-import io.github.suqi8.coui.kmp.basic.TabRowWithContour
+import io.github.suqi8.coui.kmp.basic.ProvideAppBarMaterialRecorder
 import io.github.suqi8.coui.kmp.basic.rememberSearchResultsTransitionState
+import io.github.suqi8.coui.kmp.blur.Backdrop
+import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
+import io.github.suqi8.coui.kmp.blur.rememberLayeredBackdrop
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -108,23 +114,27 @@ internal const val SegmentSwitchMillis = 360
 /** 搜索整屏面板淡入淡出时长（与 Cobo COUI `SearchPanelFadeMillis` 一致）。 */
 private const val SearchPanelFadeMillis = 220
 
-/** 顶栏标题行高度；列表滚动时标题就折这么高。 */
-internal val TitleRowHeight = 44.dp
+/** 顶栏标题行高度；与 [TopAppBarDefaults.CollapsedHeight]（52dp）对齐。 */
+internal val TitleRowHeight = TopAppBarDefaults.CollapsedHeight
 
 /** 底栏三格：推荐、动态、我的。直播收进推荐页顶部的分段胶囊里。 */
 internal val tabTitles = listOf("推荐", "动态", "我的")
-
-/**
- * 分段胶囊轨道左右各留的边距，和下面卡片列表的 12dp 缩进对齐。
- * 列表跟着系统密度走，顶栏钉在 360dp 密度上，所以这是「页面 dp」，用的时候要换算。
- */
-internal val CapsuleSideMargin = 12.dp
 
 @Composable
 fun MainShell(nav: NavState, container: AppContainer) {
     val tab = nav.mainTab
     val holder = rememberSaveableStateHolder()
     val backdrop = rememberLayerBackdrop()
+    val mainBarLayer = rememberLayerBackdrop(upstream = backdrop)
+    val mainBarBackdrop = rememberLayeredBackdrop(
+        parent = backdrop,
+        overlay = mainBarLayer,
+    )
+    val darkMainBarLayer = rememberLayerBackdrop(upstream = backdrop)
+    val darkMainBarBackdrop = rememberLayeredBackdrop(
+        parent = backdrop,
+        overlay = darkMainBarLayer,
+    )
     val searchBackdrop = rememberLayerBackdrop()
     val topBarBounds = remember { TopBarBounds() }
     var feedCollapse by remember { mutableFloatStateOf(0f) }
@@ -218,6 +228,17 @@ fun MainShell(nav: NavState, container: AppContainer) {
     var dynamicComposerOpen by remember { mutableStateOf(false) }
     var editProfileOpen by remember { mutableStateOf(false) }
     val homeTabsLayout by container.settings.feed.homeTabs.collectAsStateWithLifecycle()
+    val singleRowFeedTopBar by container.settings.feed.singleRowTopBar.collectAsStateWithLifecycle()
+    val homeTopBarShortcuts by container.settings.feed.homeTopBarShortcuts.collectAsStateWithLifecycle()
+    val rankingSectionStyle by container.settings.feed.rankingSectionStyle.collectAsStateWithLifecycle()
+    val rankingSectionArrow by container.settings.feed.rankingSectionArrow.collectAsStateWithLifecycle()
+    val rankingSectionRid by container.settings.feed.rankingSectionRid.collectAsStateWithLifecycle()
+    val rankingSectionIndex = remember(rankingSectionRid) {
+        RANKING_SECTIONS.indexOfFirst { it.rid == rankingSectionRid }.coerceAtLeast(0)
+    }
+    val onRankingSectionSelect: (Int) -> Unit = { idx ->
+        RANKING_SECTIONS.getOrNull(idx)?.let { container.settings.feed.setRankingSectionRid(it.rid) }
+    }
     val feedTabs = remember(homeTabsLayout) { homeTabsLayout.visibleTabs() }
     val feedTabLabels = remember(feedTabs) { feedTabs.map { it.label } }
     var segment by rememberSaveable { mutableIntStateOf(0) }
@@ -234,25 +255,56 @@ fun MainShell(nav: NavState, container: AppContainer) {
     val meListState = rememberLazyListState()
     val searchListState = rememberLazyGridState()
 
-    val titleHeightPx = with(LocalDensity.current) { TitleRowHeight.toPx() }
-    val collapsePx = when (tab) {
-        0 -> feedCollapse
-        1 -> dynamicCollapse
-        else -> 0f
+    val pageDensity = LocalDensity.current
+    val titleHeightPx = with(pageDensity) { TitleRowHeight.toPx() }
+    val feedHasTwoRow = feedTabs.size > 1 && !singleRowFeedTopBar
+    val currentTabHasTwoRow = (tab == 0 && feedHasTwoRow) || (tab == 1 && account != null)
+    val feedCollapsedFraction: () -> Float = {
+        if (searchExpanded || !feedHasTwoRow) 0f else (feedCollapse / titleHeightPx).coerceIn(0f, 1f)
     }
-    val rawCollapseTarget = (collapsePx / titleHeightPx).coerceIn(0f, 1f)
-    // 搜索展开期间锁定标题行不折叠；收起后恢复跟踪列表滚动。
-    val collapseTarget = if (tab == 0 && searchExpanded) 0f else rawCollapseTarget
-    val collapseShown = remember { Animatable(collapseTarget) }
+    val dynamicCollapsedFraction: () -> Float = {
+        (dynamicCollapse / titleHeightPx).coerceIn(0f, 1f)
+    }
+    val collapseShown = remember { Animatable(0f) }
     var wasSearchExpanded by remember { mutableStateOf(searchExpanded) }
-    LaunchedEffect(collapseTarget, searchExpanded) {
-        val searchTransitioning = (wasSearchExpanded != searchExpanded) || (searchExpanded && collapseShown.value > 0f)
+    var previousTab by remember { mutableIntStateOf(tab) }
+    var previousTabHadTwoRow by remember { mutableStateOf(currentTabHasTwoRow) }
+    LaunchedEffect(tab, searchExpanded, feedHasTwoRow, account != null, titleHeightPx) {
+        val tabChanged = previousTab != tab
+        val cameFromTwoRow = previousTabHadTwoRow
+        previousTab = tab
+        previousTabHadTwoRow = currentTabHasTwoRow
+        val searchTransition = (wasSearchExpanded != searchExpanded) || (searchExpanded && collapseShown.value > 0f)
         wasSearchExpanded = searchExpanded
-        if (abs(collapseTarget - collapseShown.value) > 0.6f || searchTransitioning) {
-            collapseShown.animateTo(collapseTarget, tween(MainTabFadeMillis))
-        } else {
-            collapseShown.snapTo(collapseTarget)
+        var firstEmission = true
+        snapshotFlow {
+            if (!feedHasTwoRow) {
+                (dynamicCollapse / titleHeightPx).coerceIn(0f, 1f)
+            } else if (tab == 0 && searchExpanded) {
+                0f
+            } else {
+                when (tab) {
+                    0 -> (feedCollapse / titleHeightPx).coerceIn(0f, 1f)
+                    1 -> (dynamicCollapse / titleHeightPx).coerceIn(0f, 1f)
+                    else -> 0f
+                }
+            }
         }
+            .distinctUntilChanged()
+            .collectLatest { target ->
+                val snapBetweenSingleAndTwoRow =
+                    firstEmission && tabChanged && (!cameFromTwoRow || !currentTabHasTwoRow)
+                val animate = !snapBetweenSingleAndTwoRow && (
+                    (firstEmission && (tabChanged || searchTransition)) ||
+                        abs(target - collapseShown.value) > 0.6f
+                    )
+                firstEmission = false
+                if (animate) {
+                    collapseShown.animateTo(target, tween(MainTabFadeMillis))
+                } else {
+                    collapseShown.snapTo(target)
+                }
+            }
     }
     val collapsed: () -> Float = { collapseShown.value }
 
@@ -404,6 +456,11 @@ fun MainShell(nav: NavState, container: AppContainer) {
     val darkReportsBounds = settledBangumi
 
     val context = LocalPlatformContext.current
+    val freezeStaticForOrbMinimize =
+        !erl.bilico.platform.platformUsesOffscreenExpandCompositing &&
+            nav.stack.any { (it.exiting || it.previewing) && it.minimizingToOrb && it.belowFrozen } &&
+            !feedPanelCovering
+    val orbFreezeScale = (2.25f / pageDensity.density).coerceIn(0.67f, 1f)
     Box(Modifier.fillMaxSize()) {
         // Layer 1~3：首页内容 + 常态顶栏 + 悬浮底栏。整个搜索面板覆盖周期只冻结一次快照：
         // 完全遮盖后在外层跳过 blit，关闭首帧直接复用已缓存快照，避免收起首帧重复录制整屏。
@@ -415,6 +472,7 @@ fun MainShell(nav: NavState, container: AppContainer) {
             ExitSnapshotHost(
                 exiting = feedPanelCovering,
                 hasSurfaceView = false,
+                rasterizeScale = 1f,
             ) {
                 Box(Modifier.fillMaxSize()) {
                     // Layer 1: 页面主内容。保持用户原有全局主题，底层用纯 GPU 影院暗幕无缝渐暗，消除横滑黑白硬切竖缝。
@@ -433,46 +491,60 @@ fun MainShell(nav: NavState, container: AppContainer) {
                                     .graphicsLayer { alpha = bangumiProgress() }
                                     .background(BangumiCinemaBackground),
                             )
-                            Crossfade(
-                                targetState = tab,
-                                animationSpec = tween(MainTabFadeMillis),
-                                modifier = Modifier.fillMaxSize(),
-                                label = "mainTabPage",
-                            ) { page ->
-                                holder.SaveableStateProvider(page) {
-                                    when (page) {
-                                        0 -> FeedScreen(
-                                            container = container,
-                                            nav = nav,
-                                            topInset = topBarHeight,
-                                            tabs = feedTabs,
-                                            segment = segment,
-                                            onSegment = { segment = it },
-                                            onCollapse = { feedCollapse = it },
-                                            pagerState = feedPager,
-                                            refreshTick = feedRefreshTick,
-                                            primaryTapTick = feedPrimaryTapTick,
-                                            scrollStates = feedScrollStates,
-                                        )
+                            ExitSnapshotHost(
+                                exiting = freezeStaticForOrbMinimize,
+                                hasSurfaceView = false,
+                                rasterizeScale = orbFreezeScale,
+                            ) {
+                                Crossfade(
+                                    targetState = tab,
+                                    animationSpec = tween(MainTabFadeMillis),
+                                    modifier = Modifier.fillMaxSize(),
+                                    label = "mainTabPage",
+                                ) { page ->
+                                    holder.SaveableStateProvider(page) {
+                                        when (page) {
+                                            0 -> FeedScreen(
+                                                container = container,
+                                                nav = nav,
+                                                topInset = topBarHeight,
+                                                tabs = feedTabs,
+                                                segment = segment,
+                                                onSegment = { segment = it },
+                                                onCollapse = { feedCollapse = it },
+                                                pagerState = feedPager,
+                                                refreshTick = feedRefreshTick,
+                                                primaryTapTick = feedPrimaryTapTick,
+                                                scrollStates = feedScrollStates,
+                                                rankingSectionIndex = rankingSectionIndex,
+                                                onRankingSectionSelect = onRankingSectionSelect,
+                                                rankingSectionStyle = rankingSectionStyle,
+                                                singleRowTopBar = singleRowFeedTopBar,
+                                            )
 
-                                        1 -> DynamicScreen(
-                                            container = container,
-                                            nav = nav,
-                                            topInset = topBarHeight,
-                                            filterIndex = dynamicFilterIndex,
-                                            onFilterSelect = { dynamicFilterIndex = it },
-                                            pagerState = dynamicPager,
-                                            onCollapse = { dynamicCollapse = it },
-                                            refreshTick = dynamicRefreshTick,
-                                            scrollStates = dynamicScrollStates,
-                                        )
+                                            1 -> DynamicScreen(
+                                                container = container,
+                                                nav = nav,
+                                                topInset = topBarHeight,
+                                                filterIndex = dynamicFilterIndex,
+                                                onFilterSelect = { dynamicFilterIndex = it },
+                                                pagerState = dynamicPager,
+                                                onCollapse = { dynamicCollapse = it },
+                                                refreshTick = dynamicRefreshTick,
+                                                scrollStates = dynamicScrollStates,
+                                            )
 
-                                        else -> MeScreen(
-                                            container = container,
-                                            nav = nav,
-                                            topInset = topBarHeight,
-                                            listState = meListState,
-                                        )
+                                            else -> MeScreen(
+                                                container = container,
+                                                nav = nav,
+                                                topInset = topBarHeight,
+                                                listState = meListState,
+                                                onEditProfile = {
+                                                    if (account == null) showToast(context, "登录后可用")
+                                                    else editProfileOpen = true
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -480,53 +552,78 @@ fun MainShell(nav: NavState, container: AppContainer) {
                     }
 
                     // Layer 2: 顶栏模糊材质层 + 分段胶囊行（浅/深两套常驻热挂载，不可见时跳过 place 零 GPU 与零触摸开销）
-                    val renderUnderlay: @Composable (Color, State<Boolean>, () -> Float, Boolean) -> Unit =
-                        { containerColor, visibleState, alphaProvider, reportBounds ->
-                            CompositionLocalProvider(
-                                LocalBackdrop provides if (BlurEffectsEnabled) backdrop else null,
-                                LocalEdgeToEdge provides true,
+                    val renderUnderlay: @Composable (Color, LayerBackdrop, State<Boolean>, () -> Float, Boolean) -> Unit =
+                        { containerColor, barLayer, visibleState, alphaProvider, reportBounds ->
+                            ExitSnapshotHost(
+                                exiting = freezeStaticForOrbMinimize,
+                                hasSurfaceView = false,
+                                rasterizeScale = orbFreezeScale,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .chromeLayerVisibility(visible = visibleState, alphaProvider = alphaProvider)
+                                    .then(if (reportBounds) Modifier else Modifier.clearAndSetSemantics {}),
                             ) {
-                                PinnedBarDensity {
-                                    MainBarUnderlay(
-                                        tab = tab,
-                                        loggedIn = account != null,
-                                        collapsed = collapsed,
-                                        feedTabs = feedTabs,
-                                        feedTabLabels = feedTabLabels,
-                                        feedPager = feedPager,
-                                        feedScrollStates = feedScrollStates,
-                                        feedSelectedSegment = if (segmentTapDriven) segment else feedPager.targetPage,
-                                        onSegment = onCapsuleSegment,
-                                        dynamicPager = dynamicPager,
-                                        dynamicScrollStates = dynamicScrollStates,
-                                        meListState = meListState,
-                                        onDynamicFilter = { dynamicFilterIndex = it },
-                                        onFeedReselect = { feedRefreshTick++ },
-                                        onDynamicReselect = { dynamicRefreshTick++ },
-                                        onDoubleTap = {
-                                            when (tab) {
-                                                0 -> feedRefreshTick++
-                                                1 -> dynamicRefreshTick++
-                                            }
-                                        },
-                                        searchExpanded = searchExpanded,
-                                        panelCovering = feedPanelCovering,
-                                        bounds = topBarBounds,
-                                        reportBounds = reportBounds,
-                                        containerColor = containerColor,
-                                        modifier = Modifier
-                                            .align(Alignment.TopCenter)
-                                            .fillMaxWidth()
-                                            .chromeLayerVisibility(visible = visibleState, alphaProvider = alphaProvider)
-                                            .then(if (reportBounds) Modifier else Modifier.clearAndSetSemantics {}),
-                                    )
+                                CompositionLocalProvider(
+                                    LocalBackdrop provides if (BlurEffectsEnabled) backdrop else null,
+                                    LocalEdgeToEdge provides true,
+                                ) {
+                                    PinnedBarDensity {
+                                        ProvideAppBarMaterialRecorder(
+                                            if (BlurEffectsEnabled && !platformUseVeiledAppBarBackdrop) barLayer else null,
+                                        ) {
+                                            MainBarUnderlay(
+                                                tab = tab,
+                                                loggedIn = account != null,
+                                                collapsed = collapsed,
+                                                feedTabs = feedTabs,
+                                                feedTabLabels = feedTabLabels,
+                                                feedPager = feedPager,
+                                                feedScrollStates = feedScrollStates,
+                                                onSegment = onCapsuleSegment,
+                                                dynamicPager = dynamicPager,
+                                                dynamicScrollStates = dynamicScrollStates,
+                                                meListState = meListState,
+                                                onDynamicFilter = { dynamicFilterIndex = it },
+                                                onFeedReselect = { feedRefreshTick++ },
+                                                onDynamicReselect = { dynamicRefreshTick++ },
+                                                onDoubleTap = {
+                                                    when (tab) {
+                                                        0 -> feedRefreshTick++
+                                                        1 -> dynamicRefreshTick++
+                                                    }
+                                                },
+                                                searchExpanded = searchExpanded,
+                                                panelCovering = feedPanelCovering,
+                                                bounds = topBarBounds,
+                                                feedSelectedSegment = if (segmentTapDriven) segment else feedPager.targetPage,
+                                                reportBounds = reportBounds,
+                                                containerColor = containerColor,
+                                                scrollDensity = pageDensity,
+                                                rankingSectionIndex = rankingSectionIndex,
+                                                onRankingSectionSelect = onRankingSectionSelect,
+                                                rankingSectionStyle = rankingSectionStyle,
+                                                rankingSectionArrow = rankingSectionArrow,
+                                                singleRowFeedTopBar = singleRowFeedTopBar,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .graphicsLayer {},
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                    renderUnderlay(userPageBg, baseChromeVisible, baseChromeAlpha, baseReportsBounds)
+                    renderUnderlay(userPageBg, mainBarLayer, baseChromeVisible, baseChromeAlpha, baseReportsBounds)
                     if (!userIsDark) {
                         BiliCoTheme(darkMode = 2) {
-                            renderUnderlay(BangumiCinemaBackground, darkChromeVisible, darkChromeAlpha, darkReportsBounds)
+                            renderUnderlay(
+                                BangumiCinemaBackground,
+                                darkMainBarLayer,
+                                darkChromeVisible,
+                                darkChromeAlpha,
+                                darkReportsBounds,
+                            )
                         }
                     }
 
@@ -562,7 +659,7 @@ fun MainShell(nav: NavState, container: AppContainer) {
                                         },
                                         orbOrigin = if (reportBounds) nav.orbOrigin else null,
                                         orbArtworkUrl = PlaybackBridge.currentArtworkUrl,
-                                        orbIsPlaying = PlaybackBridge.currentIsPlaying && onMainTab,
+                                        orbIsPlaying = PlaybackBridge.currentIsPlaying && (onMainTab || nav.isMinimizingToOrb),
                                         onOrbClick = { if (!feedPanelCovering) nav.restoreMinimized() },
                                         onOrbTogglePlay = { PlaybackBridge.togglePlayPause(context) },
                                         onOrbStop = { nav.dismissMinimized(pausePlayback = true) },
@@ -629,29 +726,42 @@ fun MainShell(nav: NavState, container: AppContainer) {
         }
 
         // Layer 5: 标题行与展开后的 TopAppBarSearchBar（在最顶层，确保搜索胶囊和“取消”按钮不被面板遮挡）
-        // 搜索面板挂载期间稳定采样 searchBackdrop，避免收起首帧切换 Backdrop 重建 CouiBackdrop；
-        // 常态下给按钮叠加同源顶栏渐隐蒙层，避免深色封面滚过时圆钮比周围毛玻璃顶栏更暗。
-        val titleDensity = LocalDensity.current
-        val renderTitleRow: @Composable (Color, State<Boolean>, () -> Float, Boolean) -> Unit =
-            { containerColor, visibleState, alphaProvider, reportBounds ->
-                val titleBarBackdrop = rememberAppBarVeiledBackdrop(
-                    containerColor = containerColor,
-                    upstream = backdrop,
-                    scrollFraction = {
-                        when (tab) {
-                            0 -> pagerTopBarScrollAlpha(feedPager, feedTabs.size, titleDensity) { idx ->
-                                feedTabs.getOrNull(idx)?.let { feedScrollStates.stateFor(it).topBarScrollPx() } ?: 0f
+        // 搜索面板挂载期间稳定采样 searchBackdrop；常态下采样 Layer 2 单遍录制的顶栏成品层，
+        // 让极简单行标签栏与顶部按钮真实承接顶栏渐进模糊与渐变遮罩。
+        val renderTitleRow: @Composable (Color, Backdrop, State<Boolean>, () -> Float, Boolean) -> Unit =
+            { containerColor, barBackdrop, visibleState, alphaProvider, reportBounds ->
+                val veiledTitleBackdrop = if (BlurEffectsEnabled && platformUseVeiledAppBarBackdrop) {
+                    rememberAppBarVeiledBackdrop(
+                        scrollFraction = {
+                            when (tab) {
+                                0 -> pagerTopBarScrollAlpha(
+                                    pagerState = feedPager,
+                                    pageCount = feedTabs.size,
+                                    density = pageDensity,
+                                ) { idx ->
+                                    feedTabs.getOrNull(idx)?.let { feedScrollStates.stateFor(it).topBarScrollPx() } ?: 0f
+                                }
+
+                                1 -> pagerTopBarScrollAlpha(
+                                    pagerState = dynamicPager,
+                                    pageCount = DynamicFilters.size,
+                                    density = pageDensity,
+                                ) { idx ->
+                                    DynamicFilters.getOrNull(idx)?.first?.let(dynamicScrollStates::scrollPxFor) ?: 0f
+                                }
+
+                                else -> AppBarBlurOverlayDefaults.scrollAlpha(meListState.topBarScrollPx(), pageDensity)
                             }
-                            1 -> if (account == null) 0f else pagerTopBarScrollAlpha(dynamicPager, DynamicFilters.size, titleDensity) { idx ->
-                                DynamicFilters.getOrNull(idx)?.first?.let(dynamicScrollStates::scrollPxFor) ?: 0f
-                            }
-                            else -> AppBarBlurOverlayDefaults.scrollAlpha(meListState.topBarScrollPx(), titleDensity)
-                        }
-                    },
-                )
+                        },
+                        containerColor = containerColor,
+                        upstream = backdrop,
+                    )
+                } else {
+                    null
+                }
                 CompositionLocalProvider(
                     LocalBackdrop provides if (BlurEffectsEnabled) {
-                        if (feedPanelCovering) searchBackdrop else titleBarBackdrop
+                        if (feedPanelCovering) searchBackdrop else (veiledTitleBackdrop ?: barBackdrop)
                     } else {
                         null
                     },
@@ -662,41 +772,71 @@ fun MainShell(nav: NavState, container: AppContainer) {
                 ) {
                     PinnedBarDensity {
                         val searchBarDensity = LocalDensity.current
-                        MainTitleRow(
-                            tab = tab,
-                            nav = nav,
-                            collapsed = collapsed,
-                            avatarUrl = account?.face,
-                            onAvatarClick = { nav.setTab(ME_TAB_INDEX) },
-                            searchState = searchState,
-                            onQueryChange = searchViewModel::onQueryChange,
-                            searchExpanded = searchExpanded,
-                            onSearchOpen = openFeedSearch,
-                            onSearchCancel = cancelFeedSearch,
-                            onSearchSubmit = submitHomeSearch,
-                            showingResults = searchTransition.filtersVisible,
-                            onTabChange = searchViewModel::setTab,
-                            onSortMenuOpen = { sortMenuExpanded = true },
-                            onEditProfile = {
-                                if (account == null) showToast(context, "登录后可用")
-                                else editProfileOpen = true
-                            },
-                            panelAlpha = {
-                                panelAlpha.value * AppBarBlurOverlayDefaults.scrollAlpha(searchListState.topBarScrollPx(), searchBarDensity)
-                            },
+                        val shellBlurEnabled = BlurEffectsEnabled
+                        ExitSnapshotHost(
+                            exiting = freezeStaticForOrbMinimize,
+                            hasSurfaceView = false,
+                            rasterizeScale = orbFreezeScale,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .fillMaxWidth()
                                 .chromeLayerVisibility(visible = visibleState, alphaProvider = alphaProvider)
-                                .then(
-                                    if (reportBounds && feedPanelCovering) {
-                                        Modifier.reportTopBarBottom(topBarBounds)
-                                    } else {
-                                        Modifier
-                                    },
-                                )
                                 .then(if (reportBounds) Modifier else Modifier.clearAndSetSemantics {}),
-                        )
+                        ) {
+                            MainTitleRow(
+                                tab = tab,
+                                nav = nav,
+                                collapsed = collapsed,
+                                feedCollapsed = feedCollapsedFraction,
+                                dynamicCollapsed = dynamicCollapsedFraction,
+                                avatarUrl = account?.face,
+                                accountMid = account?.mid,
+                                onAvatarClick = { nav.setTab(ME_TAB_INDEX) },
+                                topBarShortcuts = homeTopBarShortcuts,
+                                searchState = searchState,
+                                onQueryChange = searchViewModel::onQueryChange,
+                                searchExpanded = searchExpanded,
+                                onSearchOpen = openFeedSearch,
+                                onSearchCancel = cancelFeedSearch,
+                                onSearchSubmit = submitHomeSearch,
+                                showingResults = searchTransition.filtersVisible,
+                                onTabChange = searchViewModel::setTab,
+                                onSortMenuOpen = { sortMenuExpanded = true },
+                                onEditProfile = {
+                                    if (account == null) showToast(context, "登录后可用")
+                                    else editProfileOpen = true
+                                },
+                                feedTabs = feedTabs,
+                                feedTabLabels = feedTabLabels,
+                                feedPager = feedPager,
+                                onSegment = onCapsuleSegment,
+                                onFeedReselect = { feedRefreshTick++ },
+                                rankingSectionIndex = rankingSectionIndex,
+                                onRankingSectionSelect = onRankingSectionSelect,
+                                rankingSectionStyle = rankingSectionStyle,
+                                rankingSectionArrow = rankingSectionArrow,
+                                singleRowFeedTopBar = singleRowFeedTopBar,
+                                onFeedRefresh = { feedRefreshTick++ },
+                                panelAlpha = {
+                                    if (shellBlurEnabled) {
+                                        panelAlpha.value * AppBarBlurOverlayDefaults.scrollAlpha(searchListState.topBarScrollPx(), searchBarDensity)
+                                    } else {
+                                        panelAlpha.value
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {}
+                                    .then(
+                                        if (reportBounds && feedPanelCovering) {
+                                            Modifier.reportTopBarBottom(topBarBounds)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                                feedSelectedSegment = if (segmentTapDriven) segment else feedPager.targetPage,
+                            )
+                        }
                         // 排序圆钮的菜单宿主：圆钮画在 FeedTitleRow 的胶囊行里，这里只把锚点落到它身上。
                         if (reportBounds && feedPanelCovering && showingResults) {
                             SearchSortMenuHost(
@@ -710,10 +850,16 @@ fun MainShell(nav: NavState, container: AppContainer) {
                     }
                 }
             }
-        renderTitleRow(userPageBg, baseChromeVisible, baseChromeAlpha, baseReportsBounds)
+        renderTitleRow(userPageBg, mainBarBackdrop, baseChromeVisible, baseChromeAlpha, baseReportsBounds)
         if (!userIsDark) {
             BiliCoTheme(darkMode = 2) {
-                renderTitleRow(BangumiCinemaBackground, darkChromeVisible, darkChromeAlpha, darkReportsBounds)
+                renderTitleRow(
+                    BangumiCinemaBackground,
+                    darkMainBarBackdrop,
+                    darkChromeVisible,
+                    darkChromeAlpha,
+                    darkReportsBounds,
+                )
             }
         }
 

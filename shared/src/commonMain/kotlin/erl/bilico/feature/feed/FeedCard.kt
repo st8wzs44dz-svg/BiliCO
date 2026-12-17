@@ -33,6 +33,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onSizeChanged
+import erl.bilico.platform.LocalPlatformContext
+import erl.bilico.platform.LocalScreenConfig
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -52,8 +54,8 @@ import erl.bilico.data.repository.BlockKeywordScope
 import erl.bilico.data.settings.CoverAspect
 import erl.bilico.data.settings.FeedCoverBlurStyle
 import erl.bilico.data.util.Formatters
+import erl.bilico.data.util.VideoAspectCache
 import erl.bilico.di.LocalAppContainer
-import erl.bilico.platform.LocalPlatformContext
 import erl.bilico.platform.PlatformContext
 import erl.bilico.platform.shareText
 import erl.bilico.platform.showToast
@@ -63,9 +65,18 @@ import erl.bilico.ui.components.CouiPopupMenu
 import erl.bilico.ui.components.DanmakuStatIcon
 import erl.bilico.ui.components.FeedDislikeDialog
 import erl.bilico.ui.components.KeywordBlockDialog
+import erl.bilico.ui.components.MenuBlockUserIcon
+import erl.bilico.ui.components.MenuDislikeIcon
+import erl.bilico.ui.components.MenuDownloadIcon
+import erl.bilico.ui.components.MenuKeywordBlockIcon
+import erl.bilico.ui.components.MenuReportIcon
+import erl.bilico.ui.components.MenuShareIcon
+import erl.bilico.ui.components.MenuWatchLaterIcon
 import erl.bilico.ui.components.OfficialVerifyBadge
+import erl.bilico.ui.components.PortraitVideoCoverBadge
 import erl.bilico.ui.components.ReportDialog
 import erl.bilico.ui.components.ReportTarget
+import erl.bilico.ui.components.menuIcon
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.Text
@@ -177,6 +188,7 @@ internal fun FeedCard(
     coverHeightPx: Int,
     modifier: Modifier = Modifier,
     columns: Int = 2,
+    textScale: Float = 1f,
     onOpen: () -> Unit,
     onWatchLater: () -> Unit,
     generateBackground: Boolean = true,
@@ -281,12 +293,20 @@ internal fun FeedCard(
                             .aspectRatio(aspect.ratio)
                             .onSizeChanged { coverHeight = it.height },
                     ) {
+                        PortraitVideoCoverBadge(
+                            isPortrait = VideoAspectCache.isPortrait(video.bvid, video.aspect),
+                            edgePadding = metrics.coverStatsHorizontalPadding,
+                            iconSize = (metrics.statIconSize + 2.dp).coerceAtLeast(11.dp),
+                            cornerRadius = 4.dp,
+                        )
                         if (coverReady) {
+                            val estimatedCardWidthDp = LocalScreenConfig.current.screenWidthDp / columns.coerceAtLeast(1)
+                            val showDanmakuOnCover = metrics.showDanmakuOnCover || estimatedCardWidthDp >= 170
                             val compactPlay = remember(video.playCountText) {
                                 Formatters.compactStatLabel(video.playCountText)
                             }
-                            val compactDanmaku = remember(video.danmakuText, metrics.showDanmakuOnCover) {
-                                if (metrics.showDanmakuOnCover) {
+                            val compactDanmaku = remember(video.danmakuText, showDanmakuOnCover) {
+                                if (showDanmakuOnCover) {
                                     Formatters.compactStatLabel(video.danmakuText)
                                 } else {
                                     ""
@@ -301,6 +321,7 @@ internal fun FeedCard(
                                 durationText = compactDuration,
                                 color = statsColor,
                                 metrics = metrics,
+                                textScale = textScale,
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
                                     .fillMaxWidth()
@@ -318,8 +339,8 @@ internal fun FeedCard(
                     ) {
                         Text(
                             text = video.title,
-                            fontSize = metrics.titleFontSize,
-                            lineHeight = metrics.titleLineHeight,
+                            fontSize = metrics.titleFontSize * textScale,
+                            lineHeight = metrics.titleLineHeight * textScale,
                             fontWeight = FontWeight.Medium,
                             color = titleColor,
                             minLines = 2,
@@ -340,8 +361,8 @@ internal fun FeedCard(
                             ) {
                                 Text(
                                     text = video.upName.ifBlank { "未知 UP" },
-                                    fontSize = metrics.upFontSize,
-                                    lineHeight = metrics.upLineHeight,
+                                    fontSize = metrics.upFontSize * textScale,
+                                    lineHeight = metrics.upLineHeight * textScale,
                                     color = secondaryTextColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -413,32 +434,36 @@ private fun CoverBottomStats(
     durationText: String,
     color: Color,
     metrics: FeedCardMetrics,
+    textScale: Float,
     modifier: Modifier = Modifier,
 ) {
     if (playText.isBlank() && danmakuText.isBlank() && durationText.isBlank()) return
+    val fontSize = metrics.statFontSize * textScale
+    val lineHeight = metrics.statLineHeight * textScale
+    val iconSize = metrics.statIconSize * textScale
     Layout(
         modifier = modifier,
         content = {
             if (playText.isNotBlank() && danmakuText.isNotBlank()) {
                 Box(Modifier.layoutId("playDm")) {
-                    CoverStatGroup(playText, danmakuText, color, metrics)
+                    CoverStatGroup(playText, danmakuText, color, metrics, fontSize, lineHeight, iconSize)
                 }
             }
             if (playText.isNotBlank()) {
                 Box(Modifier.layoutId("playOnly")) {
-                    CoverStatGroup(playText, "", color, metrics)
+                    CoverStatGroup(playText, "", color, metrics, fontSize, lineHeight, iconSize)
                 }
             } else if (danmakuText.isNotBlank()) {
                 Box(Modifier.layoutId("dmOnly")) {
-                    CoverStatGroup("", danmakuText, color, metrics)
+                    CoverStatGroup("", danmakuText, color, metrics, fontSize, lineHeight, iconSize)
                 }
             }
             if (durationText.isNotBlank()) {
                 Box(Modifier.layoutId("dur")) {
                     Text(
                         text = durationText,
-                        fontSize = metrics.statFontSize,
-                        lineHeight = metrics.statLineHeight,
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
                         color = color,
                         maxLines = 1,
                         softWrap = false,
@@ -471,20 +496,23 @@ private fun CoverStatGroup(
     danmakuText: String,
     color: Color,
     metrics: FeedCardMetrics,
+    fontSize: TextUnit,
+    lineHeight: TextUnit,
+    iconSize: Dp,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (playText.isNotBlank()) {
             Icon(
                 imageVector = COUIIcons.Play,
                 contentDescription = null,
-                modifier = Modifier.size(metrics.statIconSize),
+                modifier = Modifier.size(iconSize),
                 tint = color,
             )
             Spacer(Modifier.width(3.dp))
             Text(
                 text = playText,
-                fontSize = metrics.statFontSize,
-                lineHeight = metrics.statLineHeight,
+                fontSize = fontSize,
+                lineHeight = lineHeight,
                 color = color,
                 maxLines = 1,
                 softWrap = false,
@@ -496,14 +524,14 @@ private fun CoverStatGroup(
             Icon(
                 imageVector = DanmakuStatIcon,
                 contentDescription = null,
-                modifier = Modifier.size(metrics.statIconSize),
+                modifier = Modifier.size(iconSize),
                 tint = color,
             )
             Spacer(Modifier.width(3.dp))
             Text(
                 text = danmakuText,
-                fontSize = metrics.statFontSize,
-                lineHeight = metrics.statLineHeight,
+                fontSize = fontSize,
+                lineHeight = lineHeight,
                 color = color,
                 maxLines = 1,
                 softWrap = false,
@@ -512,7 +540,6 @@ private fun CoverStatGroup(
         }
     }
 }
-
 @Composable
 internal fun rememberVideoCardMenuItems(
     video: FeedVideo,
@@ -572,18 +599,19 @@ internal fun rememberVideoCardMenuItems(
 
     return remember(video, onWatchLater, container, context, scope) {
         buildList {
-            add(CouiMenuItem("稍后再看", onWatchLater))
+            add(CouiMenuItem("稍后再看", onWatchLater, icon = menuIcon(MenuWatchLaterIcon)))
             if (container != null) {
-                add(CouiMenuItem("离线缓存", { showDownload = true }))
+                add(CouiMenuItem("离线缓存", { showDownload = true }, icon = menuIcon(MenuDownloadIcon)))
             }
-            add(CouiMenuItem("分享", { shareVideo(context, video) }))
+            add(CouiMenuItem("分享", { shareVideo(context, video) }, icon = menuIcon(MenuShareIcon)))
             if (container != null) {
-                add(CouiMenuItem("我不想看", onClick = { showDislike = true }, group = 1))
-                add(CouiMenuItem("关键词屏蔽", onClick = { showKeyword = true }, group = 1))
+                add(CouiMenuItem("我不想看", onClick = { showDislike = true }, icon = menuIcon(MenuDislikeIcon), group = 1))
+                add(CouiMenuItem("关键词屏蔽", onClick = { showKeyword = true }, icon = menuIcon(MenuKeywordBlockIcon), group = 1))
                 if (video.upMid > 0L) {
                     add(
                         CouiMenuItem(
                             label = "屏蔽该 UP 主",
+                            icon = menuIcon(MenuBlockUserIcon),
                             group = 1,
                             onClick = {
                                 if (container.session.isLoggedIn() && container.session.csrf().isNotBlank()) {
@@ -612,7 +640,15 @@ internal fun rememberVideoCardMenuItems(
                     )
                 }
                 if (video.aid > 0L) {
-                    add(CouiMenuItem("举报视频", onClick = { showReport = true }, group = 2))
+                    add(
+                        CouiMenuItem(
+                            label = "举报视频",
+                            onClick = { showReport = true },
+                            icon = menuIcon(MenuReportIcon, alert = true),
+                            alert = true,
+                            group = 2,
+                        ),
+                    )
                 }
             }
         }
@@ -656,8 +692,8 @@ internal fun MoreMenu(
             show = expanded,
             onDismiss = { expanded = false },
             items = items ?: listOf(
-                CouiMenuItem("稍后再看", onWatchLater),
-                CouiMenuItem("分享", onShare),
+                CouiMenuItem("稍后再看", onWatchLater, icon = menuIcon(MenuWatchLaterIcon)),
+                CouiMenuItem("分享", onShare, icon = menuIcon(MenuShareIcon)),
             ),
         )
     }

@@ -19,11 +19,14 @@ import erl.bilico.platform.KeyValueStore
 import erl.bilico.platform.PlatformContext
 import erl.bilico.platform.ioDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.concurrent.Volatile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -39,6 +42,7 @@ internal object MessageCache {
     class SessionSnapshot(val sessions: List<ImSessionUi>, val endTs: Long? = null, val isEnd: Boolean = false)
 
     private var ownerMid: Long = -1L
+    private var persistedMid: Long = -1L
     private val kinds = mutableMapOf<MessageKind, KindSnapshot>()
     private var sessions: SessionSnapshot? = null
 
@@ -46,22 +50,72 @@ internal object MessageCache {
     private val json = Json { ignoreUnknownKeys = true }
     private val io = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val writeLock = Mutex()
+    private val attachLock = Mutex()
+    @Volatile
+    private var attached = false
+
+    fun isAttached(): Boolean = attached
+
+    fun preloadAsync(context: PlatformContext) {
+        if (attached) return
+        io.launch { attachAsync(context) }
+    }
+
+    suspend fun attachAsync(context: PlatformContext) {
+        if (attached) return
+        attachLock.withLock {
+            if (attached) return
+            val loaded = withContext(ioDispatcher) {
+                val kv = KeyValueStore(context, STORE_NAME)
+                val mid = kv.getLong(KEY_MID, -1L)
+                if (mid < 0L) {
+                    Triple(kv, -1L, Pair(emptyMap<MessageKind, KindSnapshot>(), null as SessionSnapshot?))
+                } else {
+                    val decodedKinds = buildMap {
+                        MESSAGE_KINDS.forEach { kind ->
+                            kv.getString(kindKey(kind))
+                                ?.let { runCatching { json.decodeFromString<KindSnapshot>(it) }.getOrNull() }
+                                ?.let { put(kind, it) }
+                        }
+                    }
+                    val decodedSessions = kv.getString(KEY_SESSIONS)
+                        ?.let { runCatching { json.decodeFromString<SessionSnapshot>(it) }.getOrNull() }
+                    Triple(kv, mid, Pair(decodedKinds, decodedSessions))
+                }
+            }
+            withContext(Dispatchers.Main.immediate) {
+                if (!attached) {
+                    store = loaded.first
+                    if (loaded.second >= 0L && ownerMid < 0L) {
+                        ownerMid = loaded.second
+                        persistedMid = loaded.second
+                        kinds.putAll(loaded.third.first)
+                        sessions = loaded.third.second
+                    }
+                    attached = true
+                }
+            }
+        }
+    }
 
     /** 第一次用时把上次落盘的内容读回内存；之后再调是空操作。 */
     fun attach(context: PlatformContext) {
-        if (store != null) return
+        if (attached) return
         val kv = KeyValueStore(context, STORE_NAME)
         store = kv
         val mid = kv.getLong(KEY_MID, -1L)
-        if (mid < 0L || ownerMid >= 0L) return
-        ownerMid = mid
-        MESSAGE_KINDS.forEach { kind ->
-            kv.getString(kindKey(kind))
-                ?.let { runCatching { json.decodeFromString<KindSnapshot>(it) }.getOrNull() }
-                ?.let { kinds[kind] = it }
+        if (mid >= 0L && ownerMid < 0L) {
+            ownerMid = mid
+            persistedMid = mid
+            MESSAGE_KINDS.forEach { kind ->
+                kv.getString(kindKey(kind))
+                    ?.let { runCatching { json.decodeFromString<KindSnapshot>(it) }.getOrNull() }
+                    ?.let { kinds[kind] = it }
+            }
+            sessions = kv.getString(KEY_SESSIONS)
+                ?.let { runCatching { json.decodeFromString<SessionSnapshot>(it) }.getOrNull() }
         }
-        sessions = kv.getString(KEY_SESSIONS)
-            ?.let { runCatching { json.decodeFromString<SessionSnapshot>(it) }.getOrNull() }
+        attached = true
     }
 
     fun kind(mid: Long, kind: MessageKind): KindSnapshot? = if (mid == ownerMid) kinds[kind] else null
@@ -69,35 +123,36 @@ internal object MessageCache {
     fun sessions(mid: Long): SessionSnapshot? = if (mid == ownerMid) sessions else null
 
     fun putKind(mid: Long, kind: MessageKind, snapshot: KindSnapshot) {
-        val reset = claim(mid)
+        claim(mid)
         kinds[kind] = snapshot
-        persist(reset) { kv -> kv.putString(kindKey(kind), json.encodeToString(KindSnapshot.serializer(), snapshot)) }
+        persist { kv -> kv.putString(kindKey(kind), json.encodeToString(KindSnapshot.serializer(), snapshot)) }
     }
 
     fun putSessions(mid: Long, snapshot: SessionSnapshot) {
-        val reset = claim(mid)
+        claim(mid)
         sessions = snapshot
-        persist(reset) { kv -> kv.putString(KEY_SESSIONS, json.encodeToString(SessionSnapshot.serializer(), snapshot)) }
+        persist { kv -> kv.putString(KEY_SESSIONS, json.encodeToString(SessionSnapshot.serializer(), snapshot)) }
     }
 
-    private fun claim(mid: Long): Boolean {
-        if (mid == ownerMid) return false
+    private fun claim(mid: Long) {
+        if (mid == ownerMid) return
         ownerMid = mid
         kinds.clear()
         sessions = null
-        return true
     }
 
-    private fun persist(reset: Boolean, write: (KeyValueStore) -> Unit) {
+    private fun persist(write: (KeyValueStore) -> Unit) {
         val kv = store ?: return
         val mid = ownerMid
         io.launch {
             writeLock.withLock {
                 runCatching {
-                    if (reset) {
+                    // C10: 首次写入或切换账号时先同步账号主键，避免落盘记录留在 mid=-1 下次启动失效。
+                    if (persistedMid != mid) {
                         MessageKind.entries.forEach { kv.remove(kindKey(it)) }
                         kv.remove(KEY_SESSIONS)
                         kv.putLong(KEY_MID, mid)
+                        persistedMid = mid
                     }
                     write(kv)
                 }

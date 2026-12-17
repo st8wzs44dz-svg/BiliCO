@@ -2,7 +2,6 @@ package erl.bilico.feature.download
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,7 +32,9 @@ import androidx.compose.ui.unit.sp
 import erl.bilico.data.model.DownloadStatus
 import erl.bilico.data.model.DownloadTask
 import erl.bilico.data.util.Formatters
+import erl.bilico.data.util.VideoAspectCache
 import erl.bilico.ui.components.CoverImage
+import erl.bilico.ui.components.PortraitVideoCoverBadge
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.Icon
@@ -109,11 +110,12 @@ internal fun ActiveDownloadCard(
         if (coverUrl.startsWith("file://")) coverUrl else Formatters.sizedImageUrl(coverUrl, coverWidthPx, coverHeightPx)
     }
 
+    // C11: 使用 Card 内置 onClick/onLongPress，防止点击与长按漏出直角阴影。
     Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        modifier = Modifier.fillMaxWidth(),
         insideMargin = PaddingValues(inset),
+        onClick = onClick,
+        onLongPress = onLongClick,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -123,6 +125,12 @@ internal fun ActiveDownloadCard(
                     .clip(SquircleShape((CardDefaults.CornerRadius - inset).coerceAtLeast(0.dp))),
             ) {
                 CoverImage(url = resolvedCover, modifier = Modifier.fillMaxSize())
+                PortraitVideoCoverBadge(
+                    isPortrait = !task.isPgc && VideoAspectCache.isPortrait(task.bvid, task.aspect),
+                    edgePadding = 4.dp,
+                    iconSize = 11.dp,
+                    cornerRadius = 4.dp,
+                )
                 Text(
                     text = task.qualityLabel,
                     modifier = Modifier
@@ -221,8 +229,6 @@ internal fun CompletedDownloadRow(
     coverCornerRadius: Dp,
     coverCornerWeight: Float,
     modifier: Modifier = Modifier,
-    exportProgress: Int? = null,
-    onExport: (() -> Unit)? = null,
 ) {
     val scheme = COUITheme.colorScheme
     val inset = 8.dp
@@ -282,22 +288,10 @@ internal fun CompletedDownloadRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = if (exportProgress != null) {
-                    "正在导出 $exportProgress%…"
-                } else {
-                    "${task.qualityLabel} · ${Formatters.formatFileSize(task.totalBytes)}"
-                },
+                text = "${task.qualityLabel} · ${Formatters.formatFileSize(task.totalBytes)}",
                 fontSize = 11.sp,
                 color = scheme.primary,
                 maxLines = 1,
-            )
-        }
-        if (onExport != null) {
-            Spacer(Modifier.width(6.dp))
-            SmallRoundIconButton(
-                icon = erl.bilico.ui.components.DownloadOutlineIcon,
-                description = "导出到本地下载目录",
-                onClick = onExport,
             )
         }
     }

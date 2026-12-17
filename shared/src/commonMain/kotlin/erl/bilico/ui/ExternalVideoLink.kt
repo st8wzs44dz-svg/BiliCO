@@ -2,6 +2,10 @@ package erl.bilico.ui
 
 private val BvidPattern = Regex("BV[0-9A-Za-z]{10}")
 private val BareBvidRegex = Regex("(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])")
+private val AnyBiliUrlRegex = Regex(
+    "https?://(?:b23\\.tv|bili2233\\.cn|(?:www\\.|m\\.|t\\.|space\\.|live\\.|mall\\.)?bilibili\\.com)/[^\\s\\u4e00-\\u9fa5\\]\\[<>\"'）)]+",
+    RegexOption.IGNORE_CASE,
+)
 private val BiliUrlRegex = Regex(
     "https?://(?:b23\\.tv|bili2233\\.cn|(?:www\\.|m\\.)?bilibili\\.com)/[^\\s\\u4e00-\\u9fa5\\]\\[<>\"'）)]+",
     RegexOption.IGNORE_CASE,
@@ -13,6 +17,21 @@ private val BiliSchemeRegex = Regex(
 private val TrailingLinkPunctuation = charArrayOf(
     '.', ',', ';', ':', '!', '?', ')', '）', '"', '\'', '。', '，', '；', '：', '！', '？',
 )
+
+fun externalLinkFromText(rawText: String?): ExternalLink? {
+    val text = rawText?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    AnyBiliUrlRegex.find(text)?.value?.trimEnd(*TrailingLinkPunctuation)?.let { rawUrl ->
+        parseExternalLink(rawUrl)?.let { return it }
+    }
+    BiliSchemeRegex.find(text)?.value?.trimEnd(*TrailingLinkPunctuation)?.let { rawScheme ->
+        parseExternalLink(rawScheme)?.let { return it }
+    }
+    BareBvidRegex.find(text)?.value?.let { bvid ->
+        return ExternalLink.Video(bvid = bvid)
+    }
+    return null
+}
 
 /**
  * 从外部链接或剪贴板文本解析出的 B 站目标：
@@ -29,6 +48,13 @@ class ExternalVideoLink private constructor(
     val startSec: Long = 0L,
     val displayLabel: String = "",
 ) {
+    fun toExternalLink(): ExternalLink? = when {
+        shortUrl != null -> ExternalLink.ShortLink(shortUrl)
+        seasonId > 0L || epId > 0L -> ExternalLink.Pgc(seasonId = seasonId, epId = epId, startSec = startSec)
+        bvid != null || aid != null -> ExternalLink.Video(bvid = bvid, aid = aid, startSec = startSec)
+        else -> null
+    }
+
     companion object {
         fun fromText(rawText: String?): ExternalVideoLink? {
             val text = rawText?.trim().orEmpty()

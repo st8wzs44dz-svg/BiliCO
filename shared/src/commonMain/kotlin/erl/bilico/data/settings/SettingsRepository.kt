@@ -8,6 +8,7 @@ import erl.bilico.data.biliDataStore
 import erl.bilico.data.model.PlaybackEndMode
 import erl.bilico.data.model.SponsorCategory
 import erl.bilico.data.repository.CdnOption
+import erl.bilico.data.repository.SponsorBlockRepository
 import erl.bilico.data.settings.SettingsKeys.DEFAULT_LONG_PRESS_SPEED
 import erl.bilico.data.settings.SettingsKeys.HISTORY_LIMIT
 import erl.bilico.data.settings.SettingsKeys.KEY_ACCEPT_PRERELEASE
@@ -20,9 +21,18 @@ import erl.bilico.data.settings.SettingsKeys.KEY_ADVANCED_PLUS_ONE
 import erl.bilico.data.settings.SettingsKeys.KEY_AUTO_CHECK_UPDATE
 import erl.bilico.data.settings.SettingsKeys.KEY_AUTO_PIP
 import erl.bilico.data.settings.SettingsKeys.KEY_AUTO_PLAY_NEXT
+import erl.bilico.data.settings.SettingsKeys.KEY_AUTO_ROTATE_ANGLE_DEGREES
+import erl.bilico.data.settings.SettingsKeys.KEY_AUTO_ROTATE_DELAY_MS
+import erl.bilico.data.settings.SettingsKeys.KEY_AUTO_ROTATE_IGNORE_SYSTEM_LOCK
 import erl.bilico.data.settings.SettingsKeys.KEY_AUTO_ROTATE_MODE
+import erl.bilico.data.settings.SettingsKeys.KEY_IOS_FULLSCREEN_MODE
+import erl.bilico.data.settings.SettingsKeys.KEY_IOS_IN_PLACE_FULLSCREEN
+import erl.bilico.data.settings.SettingsKeys.KEY_PORTRAIT_VIDEO_AUTO_EXPAND
+import erl.bilico.platform.syncPlatformIosFullscreenSmoothTransition
 import erl.bilico.data.settings.SettingsKeys.KEY_BACKGROUND_PLAY
+import erl.bilico.data.settings.SettingsKeys.KEY_BLUR_EFFECTS_ENABLED
 import erl.bilico.data.settings.SettingsKeys.KEY_CDN
+import erl.bilico.data.settings.SettingsKeys.KEY_LINE_SWITCH_HINT
 import erl.bilico.data.settings.SettingsKeys.KEY_DANMAKU_AREA
 import erl.bilico.data.settings.SettingsKeys.KEY_DANMAKU_ENABLED
 import erl.bilico.data.settings.SettingsKeys.KEY_DANMAKU_FONT
@@ -30,6 +40,10 @@ import erl.bilico.data.settings.SettingsKeys.KEY_DANMAKU_OPACITY
 import erl.bilico.data.settings.SettingsKeys.KEY_DARK_MODE
 import erl.bilico.data.settings.SettingsKeys.KEY_DECODER_MODE
 import erl.bilico.data.settings.SettingsKeys.KEY_DETAIL_AUTO_PLAY
+import erl.bilico.data.settings.SettingsKeys.KEY_DETAIL_CHAPTER_THUMBNAILS
+import erl.bilico.data.settings.SettingsKeys.KEY_DETAIL_PARTS_DEFAULT_EXPANDED
+import erl.bilico.data.settings.SettingsKeys.KEY_DETAIL_PARTS_LAYOUT
+import erl.bilico.data.settings.SettingsKeys.KEY_DETAIL_SHOW_CHAPTERS
 import erl.bilico.data.settings.SettingsKeys.KEY_DM_ALLOW_BOTTOM
 import erl.bilico.data.settings.SettingsKeys.KEY_DM_ALLOW_COLORFUL
 import erl.bilico.data.settings.SettingsKeys.KEY_DM_ALLOW_SCROLL
@@ -48,29 +62,51 @@ import erl.bilico.data.settings.SettingsKeys.KEY_FOLDABLE_MODE
 import erl.bilico.data.settings.SettingsKeys.KEY_FS_GESTURE_HINT
 import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_HAPTIC
 import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_VOL_BRIGHT
+import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_BRIGHTNESS_PERCENT
+import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_SEEK_MODE
+import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_SEEK_PERCENT
+import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_SEEK_SECONDS
+import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_STEP_CUSTOM
+import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_VOLUME_PERCENT
 import erl.bilico.data.settings.SettingsKeys.KEY_HTTP_DNS_ENABLED
 import erl.bilico.data.settings.SettingsKeys.KEY_IN_APP_BACKGROUND_PLAY
 import erl.bilico.data.settings.SettingsKeys.KEY_IN_APP_UPDATE
 import erl.bilico.data.settings.SettingsKeys.KEY_LANDSCAPE_AUTO_FULLSCREEN
+import erl.bilico.data.settings.SettingsKeys.KEY_LANDSCAPE_SPLIT_LAYOUT
+import erl.bilico.data.settings.SettingsKeys.KEY_PORTRAIT_VIDEO_SPLIT_LAYOUT
 import erl.bilico.data.settings.SettingsKeys.KEY_LOCKED_SPEED
 import erl.bilico.data.settings.SettingsKeys.KEY_LONG_PRESS_SPEED
 import erl.bilico.data.settings.SettingsKeys.KEY_ME_LANDSCAPE_SECTIONS
 import erl.bilico.data.settings.SettingsKeys.KEY_PLAYBACK_END_MODE
 import erl.bilico.data.settings.SettingsKeys.KEY_PLAYER_CONIC_LIGHT
+import erl.bilico.data.settings.SettingsKeys.KEY_PLAYER_LOADING_STYLE
 import erl.bilico.data.settings.SettingsKeys.KEY_PREDICTIVE_BACK_FOLLOW
+import erl.bilico.data.settings.SettingsKeys.KEY_PREDICTIVE_BACK_BACKDROP_STYLE
 import erl.bilico.data.settings.SettingsKeys.KEY_PREFER_SURFACE_VIEW
+import erl.bilico.data.settings.SettingsKeys.KEY_PURE_BLACK_MODE
 import erl.bilico.data.settings.SettingsKeys.KEY_QUALITY
+import erl.bilico.data.settings.SettingsKeys.KEY_SUPER_RESOLUTION_ENABLED
+import erl.bilico.data.settings.SettingsKeys.KEY_SUPER_RESOLUTION_MODE
 import erl.bilico.data.settings.SettingsKeys.KEY_RETURN_BOUNCE
+import erl.bilico.data.settings.SettingsKeys.KEY_RELATED_VIDEO_CARD_FRAME
 import erl.bilico.data.settings.SettingsKeys.KEY_SEARCH_HISTORY
 import erl.bilico.data.settings.SettingsKeys.KEY_SEARCH_HOT_GRID
 import erl.bilico.data.settings.SettingsKeys.KEY_SEARCH_RESULT_GRID
+import erl.bilico.data.settings.SettingsKeys.KEY_BACKUP_UNLOCKED
 import erl.bilico.data.settings.SettingsKeys.KEY_SHOW_VIDEO_DISLIKE
+import erl.bilico.data.settings.SettingsKeys.KEY_TRIPLE_LIKE_STYLE
+import erl.bilico.data.settings.SettingsKeys.KEY_STATUS_BAR_PILL_CORNER_RADIUS
+import erl.bilico.data.settings.SettingsKeys.KEY_STATUS_BAR_PILL_END_INSET
+import erl.bilico.data.settings.SettingsKeys.KEY_STATUS_BAR_PILL_HEIGHT
+import erl.bilico.data.settings.SettingsKeys.KEY_STATUS_BAR_PILL_TOP_OFFSET
+import erl.bilico.data.settings.SettingsKeys.KEY_STATUS_BAR_PILL_WIDTH
 import erl.bilico.data.settings.SettingsKeys.KEY_SKIPPED_UPDATE
 import erl.bilico.data.settings.SettingsKeys.KEY_SPEED_LOCKED
 import erl.bilico.data.settings.SettingsKeys.KEY_PROMOTION_BADGE_ENABLED
 import erl.bilico.data.settings.SettingsKeys.KEY_SPONSOR_BADGE_ENABLED
 import erl.bilico.data.settings.SettingsKeys.KEY_SPONSOR_BLOCK_ENABLED
 import erl.bilico.data.settings.SettingsKeys.KEY_SPONSOR_CATEGORIES
+import erl.bilico.data.settings.SettingsKeys.KEY_SPONSOR_SERVER_URL
 import erl.bilico.data.settings.SettingsKeys.KEY_SPONSOR_SKIP_MODE
 import erl.bilico.data.settings.SettingsKeys.KEY_SPONSOR_USER_ID
 import erl.bilico.data.settings.SettingsKeys.KEY_SWIPE_DOWN_LOCK_LONG_PRESS_SPEED
@@ -109,6 +145,45 @@ private fun parseMeLandscapeSections(raw: String?): List<String> {
  * 本地设置：深色模式、默认清晰度、弹幕设置、播放手势、应用更新与搜索历史。
  * 值是 StateFlow，Compose 直接 collect；写入走 DataStore，进程重启后保留。
  */
+/** 浅色模式横屏视频详情页右上角状态栏胶囊的尺寸与位置配置（单位 dp）。 */
+data class StatusBarPillSettings(
+    val widthDp: Float = DEFAULT_WIDTH_DP,
+    val heightDp: Float = DEFAULT_HEIGHT_DP,
+    val cornerRadiusDp: Float = DEFAULT_CORNER_RADIUS_DP,
+    val endInsetDp: Float = DEFAULT_END_INSET_DP,
+    val topOffsetDp: Float = DEFAULT_TOP_OFFSET_DP,
+) {
+    fun clamped(): StatusBarPillSettings = StatusBarPillSettings(
+        widthDp = widthDp.coerceIn(MIN_WIDTH_DP, MAX_WIDTH_DP),
+        heightDp = heightDp.coerceIn(MIN_HEIGHT_DP, MAX_HEIGHT_DP),
+        cornerRadiusDp = cornerRadiusDp.coerceIn(MIN_CORNER_RADIUS_DP, MAX_CORNER_RADIUS_DP),
+        endInsetDp = endInsetDp.coerceIn(MIN_END_INSET_DP, MAX_END_INSET_DP),
+        topOffsetDp = topOffsetDp.coerceIn(MIN_TOP_OFFSET_DP, MAX_TOP_OFFSET_DP),
+    )
+
+    companion object {
+        const val MIN_WIDTH_DP = 32f
+        const val MAX_WIDTH_DP = 160f
+        const val DEFAULT_WIDTH_DP = 60f
+
+        const val MIN_HEIGHT_DP = 10f
+        const val MAX_HEIGHT_DP = 28f
+        const val DEFAULT_HEIGHT_DP = 15f
+
+        const val MIN_CORNER_RADIUS_DP = 0f
+        const val MAX_CORNER_RADIUS_DP = 32f
+        const val DEFAULT_CORNER_RADIUS_DP = 7.5f
+
+        const val MIN_END_INSET_DP = 0f
+        const val MAX_END_INSET_DP = 40f
+        const val DEFAULT_END_INSET_DP = 10f
+
+        const val MIN_TOP_OFFSET_DP = -8f
+        const val MAX_TOP_OFFSET_DP = 16f
+        const val DEFAULT_TOP_OFFSET_DP = 0f
+    }
+}
+
 class SettingsRepository(
     private val context: PlatformContext,
     private val scope: CoroutineScope,
@@ -119,9 +194,27 @@ class SettingsRepository(
     private val _darkMode = MutableStateFlow(0)
     val darkMode: StateFlow<Int> = _darkMode.asStateFlow()
 
+    /** 深色模式下是否把页面背景换成纯黑；卡片、胶囊与弹窗等其余元素保持原样。 */
+    private val _pureBlackMode = MutableStateFlow(
+        KeyValueStore(context, "bilico").getBoolean(KEY_PURE_BLACK_MODE.name, false),
+    )
+    val pureBlackMode: StateFlow<Boolean> = _pureBlackMode.asStateFlow()
+
+    /** 是否开启全局高阶材质（模糊与透明）；关闭后统一退化为纯色实心以降低性能开销与功耗。 */
+    private val _blurEffectsEnabled = MutableStateFlow(
+        KeyValueStore(context, "bilico").let { kv ->
+            if (kv.contains(KEY_BLUR_EFFECTS_ENABLED.name)) {
+                kv.getBoolean(KEY_BLUR_EFFECTS_ENABLED.name, true)
+            } else {
+                true
+            }
+        },
+    )
+    val blurEffectsEnabled: StateFlow<Boolean> = _blurEffectsEnabled.asStateFlow()
+
     /** 未进入视频或非全屏状态下是否允许应用横屏显示。 */
     private val _allowLandscape = MutableStateFlow(
-        KeyValueStore(context, "bilico").getBoolean(KEY_ALLOW_LANDSCAPE.name, true),
+        KeyValueStore(context, "bilico").getBoolean(KEY_ALLOW_LANDSCAPE.name, false),
     )
     val allowLandscape: StateFlow<Boolean> = _allowLandscape.asStateFlow()
 
@@ -131,11 +224,38 @@ class SettingsRepository(
     )
     val landscapeAutoFullscreen: StateFlow<Boolean> = _landscapeAutoFullscreen.asStateFlow()
 
+    /** 横屏非全屏视频详情页的左右分栏排布方式（方案 A / 方案 B / 经典版）。 */
+    private val _landscapeSplitLayout = MutableStateFlow(
+        LandscapeSplitLayout.fromCode(
+            KeyValueStore(context, "bilico").getInt(
+                KEY_LANDSCAPE_SPLIT_LAYOUT.name,
+                LandscapeSplitLayout.LEFT_INFO_RIGHT_COMMENT.code,
+            ),
+        ),
+    )
+    val landscapeSplitLayout: StateFlow<LandscapeSplitLayout> = _landscapeSplitLayout.asStateFlow()
+
+    /** 横屏下播放竖屏视频时的左右分栏排布方式（默认左视频右详情）。 */
+    private val _portraitVideoSplitLayout = MutableStateFlow(
+        LandscapeSplitLayout.fromCode(
+            KeyValueStore(context, "bilico").getInt(
+                KEY_PORTRAIT_VIDEO_SPLIT_LAYOUT.name,
+                LandscapeSplitLayout.LEFT_PLAYER_RIGHT_DETAIL.code,
+            ),
+            default = LandscapeSplitLayout.LEFT_PLAYER_RIGHT_DETAIL,
+        ),
+    )
+    val portraitVideoSplitLayout: StateFlow<LandscapeSplitLayout> = _portraitVideoSplitLayout.asStateFlow()
+
     /** 折叠屏模式：外屏保持竖屏，展开后允许横屏并使用独立的折叠屏列数。 */
     private val _foldableMode = MutableStateFlow(
         KeyValueStore(context, "bilico").getBoolean(KEY_FOLDABLE_MODE.name, false),
     )
     val foldableMode: StateFlow<Boolean> = _foldableMode.asStateFlow()
+
+    /** 浅色模式横屏视频详情页右上角状态栏胶囊的宽高与上下左右偏移。 */
+    private val _statusBarPill = MutableStateFlow(StatusBarPillSettings())
+    val statusBarPill: StateFlow<StatusBarPillSettings> = _statusBarPill.asStateFlow()
 
     /** 主题强调色 ARGB；0 为默认，1 为 Jeb_ 动态循环，其余为 0xFFRRGGBB。 */
     private val _accentColor = MutableStateFlow(0)
@@ -160,13 +280,20 @@ class SettingsRepository(
     private val _defaultQuality = MutableStateFlow(DefaultQuality.P1080.id)
     val defaultQuality: StateFlow<Int> = _defaultQuality.asStateFlow()
 
+    private val _superResolution = MutableStateFlow(SuperResolutionSettings())
+    val superResolution: StateFlow<SuperResolutionSettings> = _superResolution.asStateFlow()
+
     private val _cdnOption = MutableStateFlow(CdnOption.Auto.id)
     val cdnOption: StateFlow<String> = _cdnOption.asStateFlow()
 
-    /** 首页推荐流来源：0 App 端推荐，1 网页端推荐。 */
+    /** 播放卡顿时是否提示切换线路；直播按此开关自动换线，视频在右下角询问。 */
+    private val _lineSwitchHint = MutableStateFlow(true)
+    val lineSwitchHint: StateFlow<Boolean> = _lineSwitchHint.asStateFlow()
+
+    /** 首页推荐流来源：0 App 端推荐，1 网页端推荐。新安装默认使用网页端账号推荐。 */
     // 同步读出：推荐页启动就按它取缓存，异步 restore 晚到再改值会把刚摆出的缓存清掉重拉。
     private val _feedSource = MutableStateFlow(
-        KeyValueStore(context, "bilico").getInt(KEY_FEED_SOURCE.name, 0).coerceIn(0, 1),
+        KeyValueStore(context, "bilico").getInt(KEY_FEED_SOURCE.name, 1).coerceIn(0, 1),
     )
     val feedSource: StateFlow<Int> = _feedSource.asStateFlow()
 
@@ -228,6 +355,30 @@ class SettingsRepository(
     private val _showVideoDislike = MutableStateFlow(true)
     val showVideoDislike: StateFlow<Boolean> = _showVideoDislike.asStateFlow()
 
+    /** 是否在视频详情页「其他推荐视频」条目外层显示卡片外框。 */
+    private val _relatedVideoCardFrame = MutableStateFlow(true)
+    val relatedVideoCardFrame: StateFlow<Boolean> = _relatedVideoCardFrame.asStateFlow()
+
+    private val _detailShowChapters = MutableStateFlow(true)
+    val detailShowChapters: StateFlow<Boolean> = _detailShowChapters.asStateFlow()
+
+    private val _detailChapterThumbnails = MutableStateFlow(false)
+    val detailChapterThumbnails: StateFlow<Boolean> = _detailChapterThumbnails.asStateFlow()
+
+    private val _detailPartsLayout = MutableStateFlow(DetailPartsLayout.HORIZONTAL)
+    val detailPartsLayout: StateFlow<DetailPartsLayout> = _detailPartsLayout.asStateFlow()
+
+    private val _detailPartsDefaultExpanded = MutableStateFlow(true)
+    val detailPartsDefaultExpanded: StateFlow<Boolean> = _detailPartsDefaultExpanded.asStateFlow()
+
+    private val _tripleLikeStyle = MutableStateFlow(TripleLikeStyle.RING_PULSE)
+    val tripleLikeStyle: StateFlow<TripleLikeStyle> = _tripleLikeStyle.asStateFlow()
+
+    private val _backupUnlocked = MutableStateFlow(
+        KeyValueStore(context, "bilico").getBoolean(KEY_BACKUP_UNLOCKED.name, false),
+    )
+    val backupUnlocked: StateFlow<Boolean> = _backupUnlocked.asStateFlow()
+
     /** 卡片展开后退回列表时是否保留轻压回弹效果。 */
     private val _returnBounce = MutableStateFlow(true)
     val returnBounce: StateFlow<Boolean> = _returnBounce.asStateFlow()
@@ -235,6 +386,9 @@ class SettingsRepository(
     /** 详情页预测性返回时是否跟随手指偏移，并顺着甩出方向回缩。 */
     private val _predictiveBackFollow = MutableStateFlow(true)
     val predictiveBackFollow: StateFlow<Boolean> = _predictiveBackFollow.asStateFlow()
+
+    private val _predictiveBackBackdropStyle = MutableStateFlow(PredictiveBackBackdropStyle.BLUR)
+    val predictiveBackBackdropStyle: StateFlow<PredictiveBackBackdropStyle> = _predictiveBackBackdropStyle.asStateFlow()
 
     /** 长按倍速的倍数，按百分比存：200 = 2x。 */
     private val _longPressSpeed = MutableStateFlow(DEFAULT_LONG_PRESS_SPEED)
@@ -255,11 +409,38 @@ class SettingsRepository(
     private val _lockedSpeed = MutableStateFlow(1f)
     val lockedSpeed: StateFlow<Float> = _lockedSpeed.asStateFlow()
 
+    /** 自动横屏模式：0 关闭、1 迟钝 (±15°)、2 标准 (±25°)、3 灵敏 (±35°)。 */
     private val _autoRotateMode = MutableStateFlow(1)
     val autoRotateMode: StateFlow<Int> = _autoRotateMode.asStateFlow()
 
+    /** Android 重力感应倾斜角度阈值（10°~90°，默认 30°，与 PiliPlus 一致）。 */
+    private val _autoRotateAngleDegrees = MutableStateFlow(30)
+    val autoRotateAngleDegrees: StateFlow<Int> = _autoRotateAngleDegrees.asStateFlow()
+
+    /** 重力感应防抖延迟（毫秒，默认 500ms，0~1500ms）。 */
+    private val _autoRotateDelayMs = MutableStateFlow(500)
+    val autoRotateDelayMs: StateFlow<Int> = _autoRotateDelayMs.asStateFlow()
+
+    /** Android 是否忽略系统方向锁定，强制按重力转屏（对应 PiliPlus gravity 模式）。 */
+    private val _autoRotateIgnoreSystemLock = MutableStateFlow(false)
+    val autoRotateIgnoreSystemLock: StateFlow<Boolean> = _autoRotateIgnoreSystemLock.asStateFlow()
+
+    /** C5: iOS 全屏横屏方式（仅 iOS 生效：平滑缩放 / 直接旋转 / 应用内无缝旋转）。 */
+    private val _iosFullscreenMode = MutableStateFlow(IosFullscreenMode.SMOOTH_SYSTEM)
+    val iosFullscreenMode: StateFlow<IosFullscreenMode> = _iosFullscreenMode.asStateFlow()
+
+    private val _iosInPlaceFullscreen = MutableStateFlow(false)
+    val iosInPlaceFullscreen: StateFlow<Boolean> = _iosInPlaceFullscreen.asStateFlow()
+
+    /** 进入竖屏视频时是否默认直接展开为竖屏高度（关闭时先保持 16:9 横屏框、下拉再展开）。 */
+    private val _portraitVideoAutoExpand = MutableStateFlow(false)
+    val portraitVideoAutoExpand: StateFlow<Boolean> = _portraitVideoAutoExpand.asStateFlow()
+
     private val _gestureVolumeBrightness = MutableStateFlow(true)
     val gestureVolumeBrightness: StateFlow<Boolean> = _gestureVolumeBrightness.asStateFlow()
+
+    private val _gestureStep = MutableStateFlow(GestureStepSettings.Defaults)
+    val gestureStep: StateFlow<GestureStepSettings> = _gestureStep.asStateFlow()
 
     private val _fullscreenGestureHint = MutableStateFlow(true)
     val fullscreenGestureHint: StateFlow<Boolean> = _fullscreenGestureHint.asStateFlow()
@@ -279,6 +460,10 @@ class SettingsRepository(
     /** 播放器进度条是否启用 ColorOS 17 光感（锥形光效）。 */
     private val _playerConicLight = MutableStateFlow(true)
     val playerConicLight: StateFlow<Boolean> = _playerConicLight.asStateFlow()
+
+    /** 播放器加载/缓冲指示样式。 */
+    private val _playerLoadingStyle = MutableStateFlow(PlayerLoadingStyle.ACCENT_RING)
+    val playerLoadingStyle: StateFlow<PlayerLoadingStyle> = _playerLoadingStyle.asStateFlow()
 
     /** 播放器顶栏的显示配置，全屏与竖屏各一份。 */
     val playerTopBar = PlayerTopBarPreferences(context, scope)
@@ -310,6 +495,9 @@ class SettingsRepository(
     private val _sponsorCategories = MutableStateFlow(SponsorCategory.DEFAULT_IDS)
     val sponsorCategories: StateFlow<Set<String>> = _sponsorCategories.asStateFlow()
 
+    private val _sponsorServerUrl = MutableStateFlow("")
+    val sponsorServerUrl: StateFlow<String> = _sponsorServerUrl.asStateFlow()
+
     @Volatile
     private var sponsorUserIdCache: String = ""
 
@@ -329,108 +517,179 @@ class SettingsRepository(
     val skippedUpdateVersion: StateFlow<String> = _skippedUpdateVersion.asStateFlow()
 
     init {
-        scope.launch {
-            val prefs = context.biliDataStore.data.first()
-            _darkMode.value = prefs[KEY_DARK_MODE] ?: 0
-            val allowLandscapeValue = prefs[KEY_ALLOW_LANDSCAPE] ?: true
-            val landscapeAutoFsValue = prefs[KEY_LANDSCAPE_AUTO_FULLSCREEN] ?: false
-            val foldableModeValue = prefs[KEY_FOLDABLE_MODE] ?: false
-            _allowLandscape.value = allowLandscapeValue
-            _landscapeAutoFullscreen.value = landscapeAutoFsValue
-            _foldableMode.value = foldableModeValue
-            val kv = KeyValueStore(context, "bilico")
-            kv.putBoolean(KEY_ALLOW_LANDSCAPE.name, allowLandscapeValue)
-            kv.putBoolean(KEY_LANDSCAPE_AUTO_FULLSCREEN.name, landscapeAutoFsValue)
-            kv.putBoolean(KEY_FOLDABLE_MODE.name, foldableModeValue)
-            _accentColor.value = normalizeAccentColor(prefs[KEY_ACCENT_COLOR] ?: 0)
-            _accentHyperlink.value = prefs[KEY_ACCENT_HYPERLINK] ?: false
-            _meIconColorMode.value = (prefs[KEY_ME_ICON_COLOR_MODE] ?: 0).coerceIn(0, 2)
-            _defaultQuality.value = DefaultQuality.fromId(prefs[KEY_QUALITY] ?: DefaultQuality.P1080.id).id
-            _cdnOption.value = CdnOption.fromId(prefs[KEY_CDN]).id
-            _feedSource.value = (prefs[KEY_FEED_SOURCE] ?: 0).coerceIn(0, 1)
-            _searchHistory.value = prefs[KEY_SEARCH_HISTORY]
-                ?.split('\u0001')
-                ?.filter { it.isNotBlank() }
-                ?.take(HISTORY_LIMIT)
-                .orEmpty()
-            _searchHotGrid.value = prefs[KEY_SEARCH_HOT_GRID] ?: true
-            _searchResultGrid.value = prefs[KEY_SEARCH_RESULT_GRID] ?: false
-            val dm = DanmakuSettings(
-                enabled = prefs[KEY_DANMAKU_ENABLED] ?: true,
-                allowScroll = prefs[KEY_DM_ALLOW_SCROLL] ?: true,
-                allowTop = prefs[KEY_DM_ALLOW_TOP] ?: true,
-                allowBottom = prefs[KEY_DM_ALLOW_BOTTOM] ?: true,
-                allowColorful = prefs[KEY_DM_ALLOW_COLORFUL] ?: true,
-                allowSpecial = prefs[KEY_DM_ALLOW_SPECIAL] ?: true,
-                mergeDuplicates = prefs[KEY_DM_MERGE_DUP] ?: true,
-                massiveMode = prefs[KEY_DM_MASSIVE] ?: false,
-                area = (prefs[KEY_DANMAKU_AREA] ?: 1).coerceIn(0, 3),
-                opacity = (prefs[KEY_DANMAKU_OPACITY] ?: 100).coerceIn(10, 100),
-                fontScale = (prefs[KEY_DANMAKU_FONT] ?: 100).coerceIn(50, 200),
-                speed = (prefs[KEY_DM_SPEED] ?: 100).coerceIn(50, 200),
-                strokeWidth = (prefs[KEY_DM_STROKE] ?: 16).coerceIn(0, 30),
-                fontWeight = (prefs[KEY_DM_WEIGHT] ?: 6).coerceIn(1, 9),
-                lineHeight = (prefs[KEY_DM_LINE_HEIGHT] ?: 135).coerceIn(100, 200),
-                weightFilterLevel = (prefs[KEY_DM_WEIGHT_FILTER] ?: 0).coerceIn(0, 10),
-                cap60Fps = prefs[KEY_DM_CAP_60FPS] ?: false,
-            )
-            syncDanmakuState(dm)
-            _advancedPlusOne.value = prefs[KEY_ADVANCED_PLUS_ONE] ?: false
-            _inAppBackgroundPlay.value = prefs[KEY_IN_APP_BACKGROUND_PLAY] ?: true
-            _backgroundPlay.value = prefs[KEY_BACKGROUND_PLAY] ?: true
-            _detailAutoPlay.value = prefs[KEY_DETAIL_AUTO_PLAY] ?: true
-            val legacyAutoPlay = prefs[KEY_AUTO_PLAY_NEXT] ?: true
-            val resolvedEndMode = prefs[KEY_PLAYBACK_END_MODE]
-                ?.let(PlaybackEndMode::fromCode)
-                ?: if (legacyAutoPlay) PlaybackEndMode.AUTO_NEXT else PlaybackEndMode.OFF
-            _playbackEndMode.value = resolvedEndMode
-            _autoPlayNext.value = resolvedEndMode == PlaybackEndMode.AUTO_NEXT
-            _autoPip.value = prefs[KEY_AUTO_PIP] ?: true
-            _gestureHaptic.value = prefs[KEY_GESTURE_HAPTIC] ?: true
-            _returnBounce.value = prefs[KEY_RETURN_BOUNCE] ?: true
-            _predictiveBackFollow.value = prefs[KEY_PREDICTIVE_BACK_FOLLOW] ?: true
-            _longPressSpeed.value = (prefs[KEY_LONG_PRESS_SPEED] ?: DEFAULT_LONG_PRESS_SPEED)
-                .coerceIn(125, 400)
-            val adjustable = prefs[KEY_ADJUSTABLE_LONG_PRESS_SPEED] ?: false
-            val swipeDownLock = if (adjustable) false else (prefs[KEY_SWIPE_DOWN_LOCK_LONG_PRESS_SPEED] ?: false)
-            _adjustableLongPressSpeed.value = adjustable
-            _swipeDownLockLongPressSpeed.value = swipeDownLock
-            _speedLocked.value = prefs[KEY_SPEED_LOCKED] ?: false
-            _lockedSpeed.value = (prefs[KEY_LOCKED_SPEED] ?: 1f).coerceIn(0.25f, 4f)
-            _autoRotateMode.value = prefs[KEY_AUTO_ROTATE_MODE] ?: 1
-            _gestureVolumeBrightness.value = prefs[KEY_GESTURE_VOL_BRIGHT] ?: true
-            _fullscreenGestureHint.value = prefs[KEY_FS_GESTURE_HINT] ?: true
-            _httpDnsEnabled.value = prefs[KEY_HTTP_DNS_ENABLED] ?: true
-            erl.bilico.platform.setPlatformHttpDnsEnabled(_httpDnsEnabled.value)
-            _decoderMode.value = (prefs[KEY_DECODER_MODE] ?: 0).coerceIn(0, 2)
-            erl.bilico.player.setPlatformDecoderMode(_decoderMode.value)
-            _preferSurfaceView.value = prefs[KEY_PREFER_SURFACE_VIEW] ?: false
-            _playerConicLight.value = prefs[KEY_PLAYER_CONIC_LIGHT] ?: true
-            playerTopBar.restore()
-            feed.restore()
-            autoNext.restore()
-            statsOverlay.restore()
-            _sponsorBlockEnabled.value = prefs[KEY_SPONSOR_BLOCK_ENABLED] ?: true
-            _sponsorBadgeEnabled.value = prefs[KEY_SPONSOR_BADGE_ENABLED] ?: true
-            _promotionBadgeEnabled.value = prefs[KEY_PROMOTION_BADGE_ENABLED] ?: true
-            _sponsorSkipMode.value = (prefs[KEY_SPONSOR_SKIP_MODE] ?: 0).coerceIn(0, 2)
-            _sponsorCategories.value = prefs[KEY_SPONSOR_CATEGORIES]
-                ?.split(',')
-                ?.filter { SponsorCategory.fromId(it) != null }
-                ?.toSet()
-                ?: SponsorCategory.DEFAULT_IDS
-            sponsorUserIdCache = prefs[KEY_SPONSOR_USER_ID]?.takeIf { it.length >= 30 }.orEmpty()
-            _autoCheckUpdate.value = prefs[KEY_AUTO_CHECK_UPDATE] ?: true
-            _acceptPrerelease.value = prefs[KEY_ACCEPT_PRERELEASE] ?: true
-            _inAppUpdate.value = prefs[KEY_IN_APP_UPDATE] ?: true
-            _updateCheckedAt.value = prefs[KEY_UPDATE_CHECKED_AT] ?: 0L
-            _skippedUpdateVersion.value = prefs[KEY_SKIPPED_UPDATE] ?: ""
-            _showVideoDislike.value = prefs[KEY_SHOW_VIDEO_DISLIKE] ?: true
-            prefs[KEY_ME_LANDSCAPE_SECTIONS]?.let { raw ->
-                _meLandscapeSections.value = parseMeLandscapeSections(raw)
-            }
-            _loaded.value = true
+        scope.launch { loadFromStore() }
+    }
+
+    suspend fun loadFromStore() {
+        val prefs = context.biliDataStore.data.first()
+        _darkMode.value = prefs[KEY_DARK_MODE] ?: 0
+        _pureBlackMode.value = prefs[KEY_PURE_BLACK_MODE] ?: false
+        val blurEnabledValue = prefs[KEY_BLUR_EFFECTS_ENABLED] ?: true
+        _blurEffectsEnabled.value = blurEnabledValue
+        val allowLandscapeValue = prefs[KEY_ALLOW_LANDSCAPE] ?: false
+        val landscapeAutoFsValue = prefs[KEY_LANDSCAPE_AUTO_FULLSCREEN] ?: false
+        val landscapeSplitLayoutValue = LandscapeSplitLayout.fromCode(
+            prefs[KEY_LANDSCAPE_SPLIT_LAYOUT] ?: LandscapeSplitLayout.LEFT_INFO_RIGHT_COMMENT.code,
+        )
+        val portraitVideoSplitLayoutValue = LandscapeSplitLayout.fromCode(
+            prefs[KEY_PORTRAIT_VIDEO_SPLIT_LAYOUT] ?: LandscapeSplitLayout.LEFT_PLAYER_RIGHT_DETAIL.code,
+            default = LandscapeSplitLayout.LEFT_PLAYER_RIGHT_DETAIL,
+        )
+        val foldableModeValue = prefs[KEY_FOLDABLE_MODE] ?: false
+        _allowLandscape.value = allowLandscapeValue
+        _landscapeAutoFullscreen.value = landscapeAutoFsValue
+        _landscapeSplitLayout.value = landscapeSplitLayoutValue
+        _portraitVideoSplitLayout.value = portraitVideoSplitLayoutValue
+        _foldableMode.value = foldableModeValue
+        _statusBarPill.value = StatusBarPillSettings(
+            widthDp = prefs[KEY_STATUS_BAR_PILL_WIDTH] ?: StatusBarPillSettings.DEFAULT_WIDTH_DP,
+            heightDp = prefs[KEY_STATUS_BAR_PILL_HEIGHT] ?: StatusBarPillSettings.DEFAULT_HEIGHT_DP,
+            cornerRadiusDp = prefs[KEY_STATUS_BAR_PILL_CORNER_RADIUS] ?: StatusBarPillSettings.DEFAULT_CORNER_RADIUS_DP,
+            endInsetDp = prefs[KEY_STATUS_BAR_PILL_END_INSET] ?: StatusBarPillSettings.DEFAULT_END_INSET_DP,
+            topOffsetDp = prefs[KEY_STATUS_BAR_PILL_TOP_OFFSET] ?: StatusBarPillSettings.DEFAULT_TOP_OFFSET_DP,
+        ).clamped()
+        val kv = KeyValueStore(context, "bilico")
+        kv.putBoolean(KEY_ALLOW_LANDSCAPE.name, allowLandscapeValue)
+        kv.putBoolean(KEY_LANDSCAPE_AUTO_FULLSCREEN.name, landscapeAutoFsValue)
+        kv.putInt(KEY_LANDSCAPE_SPLIT_LAYOUT.name, landscapeSplitLayoutValue.code)
+        kv.putInt(KEY_PORTRAIT_VIDEO_SPLIT_LAYOUT.name, portraitVideoSplitLayoutValue.code)
+        kv.putBoolean(KEY_FOLDABLE_MODE.name, foldableModeValue)
+        kv.putBoolean(KEY_BLUR_EFFECTS_ENABLED.name, blurEnabledValue)
+        _accentColor.value = normalizeAccentColor(prefs[KEY_ACCENT_COLOR] ?: 0)
+        _accentHyperlink.value = prefs[KEY_ACCENT_HYPERLINK] ?: false
+        _meIconColorMode.value = (prefs[KEY_ME_ICON_COLOR_MODE] ?: 0).coerceIn(0, 2)
+        _defaultQuality.value = DefaultQuality.fromId(prefs[KEY_QUALITY] ?: DefaultQuality.P1080.id).id
+        _superResolution.value = SuperResolutionSettings(
+            enabled = prefs[KEY_SUPER_RESOLUTION_ENABLED] ?: false,
+            mode = SuperResolutionMode.fromId(prefs[KEY_SUPER_RESOLUTION_MODE] ?: SuperResolutionMode.EFFICIENCY.id),
+        )
+        _cdnOption.value = CdnOption.fromId(prefs[KEY_CDN]).id
+        _lineSwitchHint.value = prefs[KEY_LINE_SWITCH_HINT] ?: true
+        _feedSource.value = (prefs[KEY_FEED_SOURCE] ?: 1).coerceIn(0, 1)
+        _searchHistory.value = prefs[KEY_SEARCH_HISTORY]
+            ?.split('\u0001')
+            ?.filter { it.isNotBlank() }
+            ?.take(HISTORY_LIMIT)
+            .orEmpty()
+        _searchHotGrid.value = prefs[KEY_SEARCH_HOT_GRID] ?: true
+        _searchResultGrid.value = prefs[KEY_SEARCH_RESULT_GRID] ?: false
+        val dm = DanmakuSettings(
+            enabled = prefs[KEY_DANMAKU_ENABLED] ?: true,
+            allowScroll = prefs[KEY_DM_ALLOW_SCROLL] ?: true,
+            allowTop = prefs[KEY_DM_ALLOW_TOP] ?: true,
+            allowBottom = prefs[KEY_DM_ALLOW_BOTTOM] ?: true,
+            allowColorful = prefs[KEY_DM_ALLOW_COLORFUL] ?: true,
+            allowSpecial = prefs[KEY_DM_ALLOW_SPECIAL] ?: true,
+            mergeDuplicates = prefs[KEY_DM_MERGE_DUP] ?: true,
+            massiveMode = prefs[KEY_DM_MASSIVE] ?: false,
+            area = (prefs[KEY_DANMAKU_AREA] ?: 1).coerceIn(0, 3),
+            opacity = (prefs[KEY_DANMAKU_OPACITY] ?: 100).coerceIn(10, 100),
+            fontScale = (prefs[KEY_DANMAKU_FONT] ?: 100).coerceIn(50, 200),
+            speed = (prefs[KEY_DM_SPEED] ?: 100).coerceIn(50, 200),
+            strokeWidth = (prefs[KEY_DM_STROKE] ?: 16).coerceIn(0, 30),
+            fontWeight = (prefs[KEY_DM_WEIGHT] ?: 6).coerceIn(1, 9),
+            lineHeight = (prefs[KEY_DM_LINE_HEIGHT] ?: 135).coerceIn(100, 200),
+            weightFilterLevel = (prefs[KEY_DM_WEIGHT_FILTER] ?: 0).coerceIn(0, 10),
+            cap60Fps = prefs[KEY_DM_CAP_60FPS] ?: false,
+        )
+        syncDanmakuState(dm)
+        _advancedPlusOne.value = prefs[KEY_ADVANCED_PLUS_ONE] ?: false
+        _inAppBackgroundPlay.value = prefs[KEY_IN_APP_BACKGROUND_PLAY] ?: true
+        _backgroundPlay.value = prefs[KEY_BACKGROUND_PLAY] ?: true
+        _detailAutoPlay.value = prefs[KEY_DETAIL_AUTO_PLAY] ?: true
+        val legacyAutoPlay = prefs[KEY_AUTO_PLAY_NEXT] ?: true
+        val resolvedEndMode = prefs[KEY_PLAYBACK_END_MODE]
+            ?.let(PlaybackEndMode::fromCode)
+            ?: if (legacyAutoPlay) PlaybackEndMode.AUTO_NEXT else PlaybackEndMode.OFF
+        _playbackEndMode.value = resolvedEndMode
+        _autoPlayNext.value = resolvedEndMode == PlaybackEndMode.AUTO_NEXT
+        _autoPip.value = prefs[KEY_AUTO_PIP] ?: true
+        _gestureHaptic.value = prefs[KEY_GESTURE_HAPTIC] ?: true
+        _returnBounce.value = prefs[KEY_RETURN_BOUNCE] ?: true
+        _predictiveBackFollow.value = prefs[KEY_PREDICTIVE_BACK_FOLLOW] ?: true
+        _predictiveBackBackdropStyle.value = PredictiveBackBackdropStyle.fromId(
+            prefs[KEY_PREDICTIVE_BACK_BACKDROP_STYLE] ?: PredictiveBackBackdropStyle.BLUR.id,
+        )
+        _longPressSpeed.value = (prefs[KEY_LONG_PRESS_SPEED] ?: DEFAULT_LONG_PRESS_SPEED)
+            .coerceIn(125, 400)
+        val adjustable = prefs[KEY_ADJUSTABLE_LONG_PRESS_SPEED] ?: false
+        val swipeDownLock = if (adjustable) false else (prefs[KEY_SWIPE_DOWN_LOCK_LONG_PRESS_SPEED] ?: false)
+        _adjustableLongPressSpeed.value = adjustable
+        _swipeDownLockLongPressSpeed.value = swipeDownLock
+        _speedLocked.value = prefs[KEY_SPEED_LOCKED] ?: false
+        _lockedSpeed.value = (prefs[KEY_LOCKED_SPEED] ?: 1f).coerceIn(0.25f, 4f)
+        _autoRotateMode.value = (prefs[KEY_AUTO_ROTATE_MODE] ?: 1).coerceIn(0, 3)
+        _autoRotateAngleDegrees.value = (prefs[KEY_AUTO_ROTATE_ANGLE_DEGREES] ?: 30).coerceIn(10, 90)
+        _autoRotateDelayMs.value = (prefs[KEY_AUTO_ROTATE_DELAY_MS] ?: 500).coerceIn(0, 1500)
+        _autoRotateIgnoreSystemLock.value = prefs[KEY_AUTO_ROTATE_IGNORE_SYSTEM_LOCK] ?: false
+        val legacyInPlace = prefs[KEY_IOS_IN_PLACE_FULLSCREEN] ?: false
+        val iosMode = prefs[KEY_IOS_FULLSCREEN_MODE]?.let(IosFullscreenMode::fromId)
+            ?: if (legacyInPlace) IosFullscreenMode.IN_PLACE else IosFullscreenMode.SMOOTH_SYSTEM
+        _iosFullscreenMode.value = iosMode
+        _iosInPlaceFullscreen.value = iosMode == IosFullscreenMode.IN_PLACE
+        syncPlatformIosFullscreenSmoothTransition(iosMode == IosFullscreenMode.SMOOTH_SYSTEM)
+        _portraitVideoAutoExpand.value = prefs[KEY_PORTRAIT_VIDEO_AUTO_EXPAND] ?: false
+        _gestureVolumeBrightness.value = prefs[KEY_GESTURE_VOL_BRIGHT] ?: true
+        _gestureStep.value = GestureStepSettings(
+            custom = prefs[KEY_GESTURE_STEP_CUSTOM] ?: false,
+            seekMode = GestureSeekMode.fromId(prefs[KEY_GESTURE_SEEK_MODE] ?: 0),
+            seekSeconds = (prefs[KEY_GESTURE_SEEK_SECONDS] ?: GestureStepSettings.DEFAULT_SEEK_SECONDS)
+                .coerceIn(GestureStepSettings.MIN_SEEK_SECONDS, GestureStepSettings.MAX_SEEK_SECONDS),
+            seekPercent = (prefs[KEY_GESTURE_SEEK_PERCENT] ?: GestureStepSettings.DEFAULT_SEEK_PERCENT)
+                .coerceIn(GestureStepSettings.MIN_PERCENT, GestureStepSettings.MAX_PERCENT),
+            volumePercent = (prefs[KEY_GESTURE_VOLUME_PERCENT] ?: GestureStepSettings.DEFAULT_VOLUME_PERCENT)
+                .coerceIn(GestureStepSettings.MIN_PERCENT, GestureStepSettings.MAX_PERCENT),
+            brightnessPercent = (prefs[KEY_GESTURE_BRIGHTNESS_PERCENT] ?: GestureStepSettings.DEFAULT_BRIGHTNESS_PERCENT)
+                .coerceIn(GestureStepSettings.MIN_PERCENT, GestureStepSettings.MAX_PERCENT),
+        )
+        _fullscreenGestureHint.value = prefs[KEY_FS_GESTURE_HINT] ?: true
+        _httpDnsEnabled.value = prefs[KEY_HTTP_DNS_ENABLED] ?: true
+        erl.bilico.platform.setPlatformHttpDnsEnabled(_httpDnsEnabled.value)
+        _decoderMode.value = (prefs[KEY_DECODER_MODE] ?: 0).coerceIn(0, 2)
+        erl.bilico.player.setPlatformDecoderMode(_decoderMode.value)
+        _preferSurfaceView.value = prefs[KEY_PREFER_SURFACE_VIEW] ?: false
+        _playerConicLight.value = prefs[KEY_PLAYER_CONIC_LIGHT] ?: true
+        _playerLoadingStyle.value = PlayerLoadingStyle.fromId(
+            prefs[KEY_PLAYER_LOADING_STYLE] ?: PlayerLoadingStyle.ACCENT_RING.id,
+        )
+        playerTopBar.restore()
+        feed.restore()
+        autoNext.restore()
+        statsOverlay.restore()
+        _sponsorBlockEnabled.value = prefs[KEY_SPONSOR_BLOCK_ENABLED] ?: true
+        _sponsorBadgeEnabled.value = prefs[KEY_SPONSOR_BADGE_ENABLED] ?: true
+        _promotionBadgeEnabled.value = prefs[KEY_PROMOTION_BADGE_ENABLED] ?: true
+        _sponsorSkipMode.value = (prefs[KEY_SPONSOR_SKIP_MODE] ?: 0).coerceIn(0, 2)
+        _sponsorCategories.value = prefs[KEY_SPONSOR_CATEGORIES]
+            ?.split(',')
+            ?.filter { SponsorCategory.fromId(it) != null }
+            ?.toSet()
+            ?: SponsorCategory.DEFAULT_IDS
+        sponsorUserIdCache = prefs[KEY_SPONSOR_USER_ID]?.takeIf { it.length >= 30 }.orEmpty()
+        _sponsorServerUrl.value = SponsorBlockRepository.normalizeServerOrigin(
+            prefs[KEY_SPONSOR_SERVER_URL].orEmpty(),
+        )
+        _autoCheckUpdate.value = prefs[KEY_AUTO_CHECK_UPDATE] ?: true
+        _acceptPrerelease.value = prefs[KEY_ACCEPT_PRERELEASE] ?: true
+        _inAppUpdate.value = prefs[KEY_IN_APP_UPDATE] ?: true
+        _updateCheckedAt.value = prefs[KEY_UPDATE_CHECKED_AT] ?: 0L
+        _skippedUpdateVersion.value = prefs[KEY_SKIPPED_UPDATE] ?: ""
+        _showVideoDislike.value = prefs[KEY_SHOW_VIDEO_DISLIKE] ?: true
+        _relatedVideoCardFrame.value = prefs[KEY_RELATED_VIDEO_CARD_FRAME] ?: true
+        _detailShowChapters.value = prefs[KEY_DETAIL_SHOW_CHAPTERS] ?: true
+        _detailChapterThumbnails.value = prefs[KEY_DETAIL_CHAPTER_THUMBNAILS] ?: false
+        _detailPartsLayout.value = DetailPartsLayout.fromCode(
+            prefs[KEY_DETAIL_PARTS_LAYOUT] ?: DetailPartsLayout.HORIZONTAL.code,
+        )
+        _detailPartsDefaultExpanded.value = prefs[KEY_DETAIL_PARTS_DEFAULT_EXPANDED] ?: true
+        _tripleLikeStyle.value = TripleLikeStyle.fromCode(
+            prefs[KEY_TRIPLE_LIKE_STYLE] ?: TripleLikeStyle.RING_PULSE.code,
+        )
+        prefs[KEY_ME_LANDSCAPE_SECTIONS]?.let { raw ->
+            _meLandscapeSections.value = parseMeLandscapeSections(raw)
         }
+        _backupUnlocked.value = prefs[KEY_BACKUP_UNLOCKED] ?: false
+        _loaded.value = true
     }
 
     private fun syncDanmakuState(dm: DanmakuSettings) {
@@ -464,9 +723,85 @@ class SettingsRepository(
         scope.launch { context.biliDataStore.edit { it[KEY_AUTO_ROTATE_MODE] = _autoRotateMode.value } }
     }
 
+    fun setAutoRotateAngleDegrees(degrees: Int) {
+        _autoRotateAngleDegrees.value = degrees.coerceIn(10, 90)
+        scope.launch {
+            context.biliDataStore.edit { it[KEY_AUTO_ROTATE_ANGLE_DEGREES] = _autoRotateAngleDegrees.value }
+        }
+    }
+
+    fun setAutoRotateDelayMs(delayMs: Int) {
+        _autoRotateDelayMs.value = delayMs.coerceIn(0, 1500)
+        scope.launch {
+            context.biliDataStore.edit { it[KEY_AUTO_ROTATE_DELAY_MS] = _autoRotateDelayMs.value }
+        }
+    }
+
+    fun setAutoRotateIgnoreSystemLock(ignore: Boolean) {
+        _autoRotateIgnoreSystemLock.value = ignore
+        scope.launch {
+            context.biliDataStore.edit { it[KEY_AUTO_ROTATE_IGNORE_SYSTEM_LOCK] = ignore }
+        }
+    }
+
+    fun setIosFullscreenMode(mode: IosFullscreenMode) {
+        _iosFullscreenMode.value = mode
+        _iosInPlaceFullscreen.value = mode == IosFullscreenMode.IN_PLACE
+        syncPlatformIosFullscreenSmoothTransition(mode == IosFullscreenMode.SMOOTH_SYSTEM)
+        scope.launch {
+            context.biliDataStore.edit {
+                it[KEY_IOS_FULLSCREEN_MODE] = mode.id
+                it[KEY_IOS_IN_PLACE_FULLSCREEN] = (mode == IosFullscreenMode.IN_PLACE)
+            }
+        }
+    }
+
+    fun setIosInPlaceFullscreen(enabled: Boolean) {
+        setIosFullscreenMode(if (enabled) IosFullscreenMode.IN_PLACE else IosFullscreenMode.SMOOTH_SYSTEM)
+    }
+
+    fun setPortraitVideoAutoExpand(enabled: Boolean) {
+        _portraitVideoAutoExpand.value = enabled
+        scope.launch { context.biliDataStore.edit { it[KEY_PORTRAIT_VIDEO_AUTO_EXPAND] = enabled } }
+    }
+
     fun setGestureVolumeBrightness(enabled: Boolean) {
         _gestureVolumeBrightness.value = enabled
         scope.launch { context.biliDataStore.edit { it[KEY_GESTURE_VOL_BRIGHT] = enabled } }
+    }
+
+    fun setGestureStepCustom(enabled: Boolean) {
+        _gestureStep.value = _gestureStep.value.copy(custom = enabled)
+        scope.launch { context.biliDataStore.edit { it[KEY_GESTURE_STEP_CUSTOM] = enabled } }
+    }
+
+    fun setGestureSeekMode(mode: GestureSeekMode) {
+        _gestureStep.value = _gestureStep.value.copy(seekMode = mode)
+        scope.launch { context.biliDataStore.edit { it[KEY_GESTURE_SEEK_MODE] = mode.id } }
+    }
+
+    fun setGestureSeekSeconds(seconds: Int) {
+        val value = seconds.coerceIn(GestureStepSettings.MIN_SEEK_SECONDS, GestureStepSettings.MAX_SEEK_SECONDS)
+        _gestureStep.value = _gestureStep.value.copy(seekSeconds = value)
+        scope.launch { context.biliDataStore.edit { it[KEY_GESTURE_SEEK_SECONDS] = value } }
+    }
+
+    fun setGestureSeekPercent(percent: Int) {
+        val value = percent.coerceIn(GestureStepSettings.MIN_PERCENT, GestureStepSettings.MAX_PERCENT)
+        _gestureStep.value = _gestureStep.value.copy(seekPercent = value)
+        scope.launch { context.biliDataStore.edit { it[KEY_GESTURE_SEEK_PERCENT] = value } }
+    }
+
+    fun setGestureVolumePercent(percent: Int) {
+        val value = percent.coerceIn(GestureStepSettings.MIN_PERCENT, GestureStepSettings.MAX_PERCENT)
+        _gestureStep.value = _gestureStep.value.copy(volumePercent = value)
+        scope.launch { context.biliDataStore.edit { it[KEY_GESTURE_VOLUME_PERCENT] = value } }
+    }
+
+    fun setGestureBrightnessPercent(percent: Int) {
+        val value = percent.coerceIn(GestureStepSettings.MIN_PERCENT, GestureStepSettings.MAX_PERCENT)
+        _gestureStep.value = _gestureStep.value.copy(brightnessPercent = value)
+        scope.launch { context.biliDataStore.edit { it[KEY_GESTURE_BRIGHTNESS_PERCENT] = value } }
     }
 
     fun setFullscreenGestureHint(enabled: Boolean) {
@@ -477,6 +812,11 @@ class SettingsRepository(
     fun setPlayerConicLight(enabled: Boolean) {
         _playerConicLight.value = enabled
         scope.launch { context.biliDataStore.edit { it[KEY_PLAYER_CONIC_LIGHT] = enabled } }
+    }
+
+    fun setPlayerLoadingStyle(style: PlayerLoadingStyle) {
+        _playerLoadingStyle.value = style
+        scope.launch { context.biliDataStore.edit { it[KEY_PLAYER_LOADING_STYLE] = style.id } }
     }
 
     fun setSponsorBlockEnabled(enabled: Boolean) {
@@ -525,6 +865,20 @@ class SettingsRepository(
         scope.launch { context.biliDataStore.edit { it[KEY_SPONSOR_CATEGORIES] = encoded } }
     }
 
+    fun setSponsorServerUrl(url: String) {
+        val normalized = SponsorBlockRepository.normalizeServerOrigin(url)
+        _sponsorServerUrl.value = normalized
+        scope.launch {
+            context.biliDataStore.edit { prefs ->
+                if (normalized.isEmpty()) {
+                    prefs.remove(KEY_SPONSOR_SERVER_URL)
+                } else {
+                    prefs[KEY_SPONSOR_SERVER_URL] = normalized
+                }
+            }
+        }
+    }
+
     fun setLongPressSpeed(percent: Int) {
         _longPressSpeed.value = percent.coerceIn(125, 400)
         scope.launch { context.biliDataStore.edit { it[KEY_LONG_PRESS_SPEED] = _longPressSpeed.value } }
@@ -562,6 +916,42 @@ class SettingsRepository(
         scope.launch { context.biliDataStore.edit { it[KEY_SHOW_VIDEO_DISLIKE] = show } }
     }
 
+    fun setRelatedVideoCardFrame(enabled: Boolean) {
+        _relatedVideoCardFrame.value = enabled
+        scope.launch { context.biliDataStore.edit { it[KEY_RELATED_VIDEO_CARD_FRAME] = enabled } }
+    }
+
+    fun setDetailShowChapters(enabled: Boolean) {
+        _detailShowChapters.value = enabled
+        scope.launch { context.biliDataStore.edit { it[KEY_DETAIL_SHOW_CHAPTERS] = enabled } }
+    }
+
+    fun setDetailChapterThumbnails(enabled: Boolean) {
+        _detailChapterThumbnails.value = enabled
+        scope.launch { context.biliDataStore.edit { it[KEY_DETAIL_CHAPTER_THUMBNAILS] = enabled } }
+    }
+
+    fun setDetailPartsLayout(layout: DetailPartsLayout) {
+        _detailPartsLayout.value = layout
+        scope.launch { context.biliDataStore.edit { it[KEY_DETAIL_PARTS_LAYOUT] = layout.code } }
+    }
+
+    fun setDetailPartsDefaultExpanded(expanded: Boolean) {
+        _detailPartsDefaultExpanded.value = expanded
+        scope.launch { context.biliDataStore.edit { it[KEY_DETAIL_PARTS_DEFAULT_EXPANDED] = expanded } }
+    }
+
+    fun setTripleLikeStyle(style: TripleLikeStyle) {
+        _tripleLikeStyle.value = style
+        scope.launch { context.biliDataStore.edit { it[KEY_TRIPLE_LIKE_STYLE] = style.code } }
+    }
+
+    fun unlockBackup() {
+        if (_backupUnlocked.value) return
+        _backupUnlocked.value = true
+        scope.launch { context.biliDataStore.edit { it[KEY_BACKUP_UNLOCKED] = true } }
+    }
+
     fun setReturnBounce(enabled: Boolean) {
         _returnBounce.value = enabled
         scope.launch { context.biliDataStore.edit { it[KEY_RETURN_BOUNCE] = enabled } }
@@ -570,6 +960,11 @@ class SettingsRepository(
     fun setPredictiveBackFollow(enabled: Boolean) {
         _predictiveBackFollow.value = enabled
         scope.launch { context.biliDataStore.edit { it[KEY_PREDICTIVE_BACK_FOLLOW] = enabled } }
+    }
+
+    fun setPredictiveBackBackdropStyle(style: PredictiveBackBackdropStyle) {
+        _predictiveBackBackdropStyle.value = style
+        scope.launch { context.biliDataStore.edit { it[KEY_PREDICTIVE_BACK_BACKDROP_STYLE] = style.id } }
     }
 
     fun setInAppBackgroundPlay(enabled: Boolean) {
@@ -796,6 +1191,19 @@ class SettingsRepository(
         scope.launch { context.biliDataStore.edit { it[KEY_DARK_MODE] = _darkMode.value } }
     }
 
+    fun setPureBlackMode(enabled: Boolean) {
+        if (enabled == _pureBlackMode.value) return
+        _pureBlackMode.value = enabled
+        scope.launch { context.biliDataStore.edit { it[KEY_PURE_BLACK_MODE] = enabled } }
+    }
+
+    fun setBlurEffectsEnabled(enabled: Boolean) {
+        if (enabled == _blurEffectsEnabled.value) return
+        _blurEffectsEnabled.value = enabled
+        KeyValueStore(context, "bilico").putBoolean(KEY_BLUR_EFFECTS_ENABLED.name, enabled)
+        scope.launch { context.biliDataStore.edit { it[KEY_BLUR_EFFECTS_ENABLED] = enabled } }
+    }
+
     fun setAllowLandscape(enabled: Boolean) {
         _allowLandscape.value = enabled
         KeyValueStore(context, "bilico").putBoolean(KEY_ALLOW_LANDSCAPE.name, enabled)
@@ -808,10 +1216,43 @@ class SettingsRepository(
         scope.launch { context.biliDataStore.edit { it[KEY_LANDSCAPE_AUTO_FULLSCREEN] = enabled } }
     }
 
+    fun setLandscapeSplitLayout(layout: LandscapeSplitLayout) {
+        if (layout == _landscapeSplitLayout.value) return
+        _landscapeSplitLayout.value = layout
+        KeyValueStore(context, "bilico").putInt(KEY_LANDSCAPE_SPLIT_LAYOUT.name, layout.code)
+        scope.launch { context.biliDataStore.edit { it[KEY_LANDSCAPE_SPLIT_LAYOUT] = layout.code } }
+    }
+
+    fun setPortraitVideoSplitLayout(layout: LandscapeSplitLayout) {
+        if (layout == _portraitVideoSplitLayout.value) return
+        _portraitVideoSplitLayout.value = layout
+        KeyValueStore(context, "bilico").putInt(KEY_PORTRAIT_VIDEO_SPLIT_LAYOUT.name, layout.code)
+        scope.launch { context.biliDataStore.edit { it[KEY_PORTRAIT_VIDEO_SPLIT_LAYOUT] = layout.code } }
+    }
+
     fun setFoldableMode(enabled: Boolean) {
         _foldableMode.value = enabled
         KeyValueStore(context, "bilico").putBoolean(KEY_FOLDABLE_MODE.name, enabled)
         scope.launch { context.biliDataStore.edit { it[KEY_FOLDABLE_MODE] = enabled } }
+    }
+
+    fun setStatusBarPill(pill: StatusBarPillSettings, persist: Boolean = true) {
+        val resolved = pill.clamped()
+        _statusBarPill.value = resolved
+        if (!persist) return
+        scope.launch {
+            context.biliDataStore.edit {
+                it[KEY_STATUS_BAR_PILL_WIDTH] = resolved.widthDp
+                it[KEY_STATUS_BAR_PILL_HEIGHT] = resolved.heightDp
+                it[KEY_STATUS_BAR_PILL_CORNER_RADIUS] = resolved.cornerRadiusDp
+                it[KEY_STATUS_BAR_PILL_END_INSET] = resolved.endInsetDp
+                it[KEY_STATUS_BAR_PILL_TOP_OFFSET] = resolved.topOffsetDp
+            }
+        }
+    }
+
+    fun resetStatusBarPill() {
+        setStatusBarPill(StatusBarPillSettings(), persist = true)
     }
 
     fun setAccentColor(argb: Int) {
@@ -842,10 +1283,36 @@ class SettingsRepository(
         scope.launch { context.biliDataStore.edit { it[KEY_QUALITY] = resolved } }
     }
 
+    fun setSuperResolutionEnabled(enabled: Boolean) {
+        val current = _superResolution.value
+        val nextMode = if (enabled && current.mode == SuperResolutionMode.OFF) {
+            SuperResolutionMode.EFFICIENCY
+        } else {
+            current.mode
+        }
+        _superResolution.value = current.copy(enabled = enabled, mode = nextMode)
+        scope.launch {
+            context.biliDataStore.edit {
+                it[KEY_SUPER_RESOLUTION_ENABLED] = enabled
+                it[KEY_SUPER_RESOLUTION_MODE] = nextMode.id
+            }
+        }
+    }
+
+    fun setSuperResolutionMode(mode: SuperResolutionMode) {
+        _superResolution.value = _superResolution.value.copy(mode = mode)
+        scope.launch { context.biliDataStore.edit { it[KEY_SUPER_RESOLUTION_MODE] = mode.id } }
+    }
+
     fun setCdnOption(id: String) {
         val value = CdnOption.fromId(id).id
         _cdnOption.value = value
         scope.launch { context.biliDataStore.edit { it[KEY_CDN] = value } }
+    }
+
+    fun setLineSwitchHint(enabled: Boolean) {
+        _lineSwitchHint.value = enabled
+        scope.launch { context.biliDataStore.edit { it[KEY_LINE_SWITCH_HINT] = enabled } }
     }
 
     fun setFeedSource(mode: Int) {

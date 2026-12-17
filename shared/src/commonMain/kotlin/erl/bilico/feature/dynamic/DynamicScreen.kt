@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
@@ -60,7 +61,7 @@ import erl.bilico.data.model.DynamicVideoCard
 import erl.bilico.data.repository.DynamicFeedType
 import erl.bilico.di.AppContainer
 import erl.bilico.feature.comment.CommentComposerSheet
-import erl.bilico.feature.feed.FeedSegmentRowHeight
+import erl.bilico.feature.feed.feedSegmentRowHeight
 import erl.bilico.ui.ExpandOrigin
 import erl.bilico.ui.LocalImageOriginRowKey
 import erl.bilico.ui.LocalImageOriginScope
@@ -69,18 +70,23 @@ import erl.bilico.ui.TitleRowHeight
 import erl.bilico.ui.Route
 import erl.bilico.ui.asRowScrollState
 import erl.bilico.ui.rememberImageOriginScope
+import erl.bilico.ui.components.BiliFullPagePullToRefresh
+import erl.bilico.ui.components.DoubleTapRefreshEffect
 import erl.bilico.ui.components.EmptyState
 import erl.bilico.ui.components.ErrorState
-import erl.bilico.ui.components.FullPageRefreshHoldMillis
 import erl.bilico.ui.components.FullPageRefreshTexts
 import erl.bilico.ui.components.LoadingState
+import erl.bilico.ui.components.PinchColumnsContainer
+import erl.bilico.ui.components.pinchReflowItemScale
+import erl.bilico.ui.components.rememberPinchReflowPlacementSpec
 import erl.bilico.ui.components.RefreshDivider
+import erl.bilico.ui.components.SkeletonRevealContainer
 import erl.bilico.ui.components.navBottomPadding
+import erl.bilico.ui.components.resolveLandscapeEffectiveColumns
 import erl.bilico.ui.pageContainerColor
 import erl.bilico.ui.topBarScrollPx
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
-import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
@@ -131,17 +137,18 @@ fun DynamicScreen(
     val screenConfig = LocalScreenConfig.current
     val foldableMode by container.settings.foldableMode.collectAsStateWithLifecycle()
     val generalColumns by container.settings.feed.dynamicColumns.collectAsStateWithLifecycle()
+    val landscapeDynamicColumns by container.settings.feed.landscapeDynamicColumns.collectAsStateWithLifecycle()
     val foldableColumns by container.settings.feed.foldableDynamicColumns.collectAsStateWithLifecycle()
     val preferredColumns = if (foldableMode && screenConfig.maxScreenWidthDp >= WideScreenMinWidthDp) {
         foldableColumns
     } else {
         generalColumns
     }
-    val columns = adaptiveGridColumns(
+    val columns = resolveLandscapeEffectiveColumns(
+        savedLandscapeColumns = landscapeDynamicColumns,
         screenConfig = screenConfig,
-        portraitColumns = preferredColumns,
+        portraitFallback = preferredColumns,
         minCardWidthDp = if (preferredColumns <= 1) 420 else 320,
-        maxColumns = 4,
     )
     var viewer by remember { mutableStateOf<Pair<List<DynamicImage>, Int>?>(null) }
     val onWatchLater = rememberDynamicWatchLater(container)
@@ -174,13 +181,27 @@ fun DynamicScreen(
         return
     }
 
-    Box(Modifier.fillMaxSize()) {
+    val activeFilter = DynamicFilters.getOrNull(pagerState.currentPage)?.first
+    val activeScrollState = when (activeFilter) {
+        DynamicFilter.ALL -> scrollStates.all
+        DynamicFilter.VIDEO -> scrollStates.video
+        else -> null
+    }
+    PinchColumnsContainer(
+        enabled = screenConfig.isLandscape && activeFilter != DynamicFilter.LIVE,
+        columns = columns,
+        onColumnsChange = container.settings.feed::setLandscapeDynamicColumns,
+        scrollableState = activeScrollState,
+        hudTopOffset = topInset + feedSegmentRowHeight() + 8.dp,
+        modifier = Modifier.fillMaxSize(),
+    ) {
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
-            beyondViewportPageCount = 0,
+            beyondViewportPageCount = 1,
             key = { DynamicFilters[it].second },
         ) { page ->
+            erl.bilico.ui.components.PagerPageVisibilityScope(pagerState, page) {
             val filter = DynamicFilters[page].first
             when (filter) {
                 DynamicFilter.LIVE -> DynamicLiveTab(
@@ -210,6 +231,7 @@ fun DynamicScreen(
                         viewModel = viewModel,
                         listState = tabListState,
                         columns = columns,
+                        isLandscape = screenConfig.isLandscape,
                         topInset = topInset,
                         active = pagerState.settledPage == page,
                         onCollapse = onCollapse,
@@ -225,7 +247,7 @@ fun DynamicScreen(
                             when {
                                 articleId > 0L -> nav.push(Route.Article(articleId, headerTitle))
                                 dynId.isNotBlank() -> nav.push(Route.Opus(dynId, headerTitle), origin)
-                                video != null -> nav.push(Route.Video(video.bvid), origin)
+                                video != null -> nav.push(Route.Video(video.bvid, initialAspect = video.aspect), origin)
                             }
                         },
                         onWatchLater = onWatchLater,
@@ -253,6 +275,7 @@ fun DynamicScreen(
                                         commentRootId = reply.rpid,
                                         commentMatchAuthor = reply.authorName,
                                         commentMatchText = reply.contentText,
+                                        initialAspect = video.aspect,
                                     ),
                                     origin,
                                 )
@@ -282,6 +305,7 @@ fun DynamicScreen(
                     )
                 }
             }
+            }
         }
     }
 
@@ -295,8 +319,8 @@ fun DynamicScreen(
 }
 
 /** 刷新换批时旧列表淡出、新列表淡入的时长。 */
-private const val SwapFadeOutMillis = 90
-private const val SwapFadeInMillis = 150
+private const val SwapFadeOutMillis = 50
+private const val SwapFadeInMillis = 100
 
 /** 刷新拼接线的固定 key，重排时不会和动态卡片抢位置。 */
 private const val RefreshDividerKey = "dynamic-refresh-divider"
@@ -315,6 +339,7 @@ private fun DynamicContent(
     viewModel: DynamicViewModel,
     listState: LazyStaggeredGridState,
     columns: Int,
+    isLandscape: Boolean,
     topInset: Dp,
     active: Boolean,
     onCollapse: (Float) -> Unit,
@@ -334,14 +359,33 @@ private fun DynamicContent(
     val scope = rememberCoroutineScope()
     val pullState = rememberFullPagePullToRefreshState()
     val titleHeightPx = with(LocalDensity.current) { TitleRowHeight.toPx() }
+    val segmentTop = topInset + 8.dp
+
+    // 刷新结果不直接换上：旧列表原地淡出，看不见时换成新批次并回到第一条，再淡入。
+    // 这样不会先在顶上冒出拼接占位、再从中间闪回顶部。
+    var shown by remember {
+        mutableStateOf(ShownDynamic(state.items, state.refreshInsertedCount, state.refreshSerial))
+    }
+    val showSkeleton = state.isInitialLoading && shown.items.isEmpty()
+    val listAlpha = remember { Animatable(1f) }
 
     // 和推荐流同一套折叠规则：翻过第一条就收起，回到顶部才展开。只有自己是当前页时才上报。
-    LaunchedEffect(listState, active) {
+    LaunchedEffect(listState, active, showSkeleton) {
         if (!active) return@LaunchedEffect
         snapshotFlow {
-            val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
-            if (first == null || first.index > 0) titleHeightPx
-            else (-first.offset.y).toFloat().coerceIn(0f, titleHeightPx)
+            if (showSkeleton) {
+                0f
+            } else {
+                val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                when {
+                    first == null -> {
+                        if (listState.firstVisibleItemIndex > 0) titleHeightPx
+                        else listState.firstVisibleItemScrollOffset.toFloat().coerceIn(0f, titleHeightPx)
+                    }
+                    first.index > 0 -> titleHeightPx
+                    else -> (-first.offset.y).toFloat().coerceIn(0f, titleHeightPx)
+                }
+            }
         }
             .distinctUntilChanged()
             .collect(onCollapse)
@@ -358,15 +402,6 @@ private fun DynamicContent(
             }
     }
 
-    val segmentTop = topInset + 8.dp
-
-    // 刷新结果不直接换上：旧列表原地淡出，看不见时换成新批次并回到第一条，再淡入。
-    // 这样不会先在顶上冒出拼接占位、再从中间闪回顶部。
-    var shown by remember {
-        mutableStateOf(ShownDynamic(state.items, state.refreshInsertedCount, state.refreshSerial))
-    }
-    val listAlpha = remember { Animatable(1f) }
-
     LaunchedEffect(state.items, state.refreshSerial) {
         val next = ShownDynamic(state.items, state.refreshInsertedCount, state.refreshSerial)
         if (next.serial == shown.serial || shown.items.isEmpty()) {
@@ -380,19 +415,27 @@ private fun DynamicContent(
         listAlpha.animateTo(1f, tween(SwapFadeInMillis))
     }
 
-    // 双击底栏当前 Tab / 双击当前筛选 / 双击顶栏：直接停在被下拉位置刷新，回顶对齐该位置，刷新完再回顶。
-    // 切走底栏会把这一页拆掉。进来时先记住当时的计数，回来重组不会把上次那次再刷一遍。
-    val refreshBaseline = remember { mutableIntStateOf(refreshTick) }
-    LaunchedEffect(refreshTick) {
-        if (refreshTick == refreshBaseline.intValue || !active) return@LaunchedEffect
-        pullState.snapToRefreshing { viewModel.refresh() }
-        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+    // 双击底栏当前 Tab / 双击当前筛选 / 双击顶栏：立刻异步拉取，同时回顶并显示刷新球；等刷新球播完一小段后再显现新内容。
+    DoubleTapRefreshEffect(
+        refreshTick = refreshTick,
+        active = active,
+        pullState = pullState,
+        isRefreshing = { viewModel.state.value.isRefreshing },
+        isAtTop = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
+        scrollNearTopAndAnimate = {
             if (listState.firstVisibleItemIndex > 6) {
                 listState.scrollToItem(6)
             }
             listState.animateScrollToItem(0)
-        }
-    }
+        },
+        onStartRefresh = { minSpin, postBarrier, barrier ->
+            viewModel.refresh(
+                minimumSpinMillis = minSpin,
+                minAfterBarrierMillis = postBarrier,
+                waitBeforeCommit = barrier,
+            )
+        },
+    )
 
     val rowScrollState = remember(listState) { listState.asRowScrollState() }
     val imageOriginScope = rememberImageOriginScope(listState)
@@ -400,16 +443,21 @@ private fun DynamicContent(
         LocalImageOriginScope provides imageOriginScope,
     ) {
     Box(Modifier.fillMaxSize()) {
-        FullPagePullToRefresh(
+        BiliFullPagePullToRefresh(
             isRefreshing = state.isRefreshing,
-            onRefresh = { viewModel.refresh() },
+            onRefreshWithBarrier = { minSpin, postBarrier, barrier ->
+                viewModel.refresh(
+                    minimumSpinMillis = minSpin,
+                    minAfterBarrierMillis = postBarrier,
+                    waitBeforeCommit = barrier,
+                )
+            },
             modifier = Modifier.fillMaxSize(),
             state = pullState,
-            // 和列表一样让出分段胶囊高度，刷新球才不会被胶囊压住。
-            contentPadding = PaddingValues(top = segmentTop + FeedSegmentRowHeight),
+            // 和顶栏下沿对齐，刷新球从胶囊行底边自然拉出。
+            contentPadding = PaddingValues(top = topInset + feedSegmentRowHeight()),
             colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
             refreshTexts = FullPageRefreshTexts,
-            completeHoldDurationMillis = FullPageRefreshHoldMillis,
         ) {
             val gridSpacing = if (columns >= 3) 8.dp else 10.dp
             val horizontalPadding = if (columns <= 1) {
@@ -423,94 +471,138 @@ private fun DynamicContent(
                 )
             }
             val layoutDirection = LocalLayoutDirection.current
-            LazyVerticalStaggeredGrid(
-                columns = StaggeredGridCells.Fixed(columns),
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .scrollEndHaptic()
-                    .graphicsLayer { alpha = listAlpha.value },
-                contentPadding = PaddingValues(
-                    start = horizontalPadding.calculateLeftPadding(layoutDirection),
-                    top = segmentTop + FeedSegmentRowHeight,
-                    end = horizontalPadding.calculateRightPadding(layoutDirection),
-                    bottom = 66.dp + navBottomPadding(),
-                ),
-                horizontalArrangement = Arrangement.spacedBy(gridSpacing),
-                verticalItemSpacing = 8.dp,
+            val startPad = horizontalPadding.calculateLeftPadding(layoutDirection)
+            val topPad = segmentTop + feedSegmentRowHeight()
+            val endPad = horizontalPadding.calculateRightPadding(layoutDirection)
+            val bottomPad = 66.dp + navBottomPadding()
+            SkeletonRevealContainer(
+                showSkeleton = showSkeleton,
+                resetKey = "${state.filter.name}-$currentMid",
+                modifier = Modifier.fillMaxSize(),
+                skeleton = {
+                    DynamicFeedSkeleton(
+                        columns = columns,
+                        startPad = startPad,
+                        topPad = topPad,
+                        endPad = endPad,
+                        bottomPad = bottomPad,
+                        gridSpacing = gridSpacing,
+                        videoOnly = state.filter == DynamicFeedType.VIDEO,
+                    )
+                },
             ) {
-                if (shown.items.isEmpty()) {
-                    item(key = "state", span = StaggeredGridItemSpan.FullLine) {
-                        when {
-                            state.isInitialLoading -> LoadingState()
-                            state.error != null -> ErrorState(state.error.orEmpty()) {
-                                scope.launch { viewModel.refresh() }
+                val placementSpec = rememberPinchReflowPlacementSpec()
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(columns),
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .scrollEndHaptic()
+                        .graphicsLayer { alpha = listAlpha.value },
+                    contentPadding = PaddingValues(
+                        start = startPad,
+                        top = topPad,
+                        end = endPad,
+                        bottom = bottomPad,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                    verticalItemSpacing = 8.dp,
+                ) {
+                    if (shown.items.isEmpty() && !state.isInitialLoading) {
+                        item(key = "state", span = StaggeredGridItemSpan.FullLine) {
+                            if (state.error != null) {
+                                ErrorState(state.error.orEmpty()) {
+                                    scope.launch { viewModel.refresh() }
+                                }
+                            } else {
+                                EmptyState("暂时没有动态")
                             }
-
-                            else -> EmptyState("暂时没有动态")
                         }
                     }
-                }
-                val inserted = shown.inserted.coerceIn(0, shown.items.size)
-                val freshItems = shown.items.take(inserted).filter { blocks.shouldShowDynamic(it) }
-                val olderItems = shown.items.drop(inserted).filter { blocks.shouldShowDynamic(it) }
-                val card: @Composable (DynamicItemUi) -> Unit = { item ->
-                    androidx.compose.runtime.CompositionLocalProvider(
-                        LocalImageOriginRowKey provides item.id,
-                    ) {
-                        DynamicCard(
-                            item = item,
-                            onOpenUser = onOpenUser,
-                            onOpenVideo = onOpenVideo,
-                            onOpenImage = onOpenImage,
-                            onOpenDynamic = onOpenDynamic,
-                            onWatchLater = onWatchLater,
-                            onOpenLive = onOpenLive,
-                            currentMid = currentMid,
-                            onDelete = onDelete,
-                            onLike = onLike,
-                            onOpenHotReply = onOpenHotReply,
-                            rowScrollState = rowScrollState,
-                            rowKey = item.id,
+                    val inserted = shown.inserted.coerceIn(0, shown.items.size)
+                    val freshItems = shown.items.take(inserted).filter { blocks.shouldShowDynamic(it) }
+                    val olderItems = shown.items.drop(inserted).filter { blocks.shouldShowDynamic(it) }
+                    val card: @Composable (DynamicItemUi, Modifier) -> Unit = { item, itemModifier ->
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            LocalImageOriginRowKey provides item.id,
+                        ) {
+                            DynamicCard(
+                                item = item,
+                                onOpenUser = onOpenUser,
+                                onOpenVideo = onOpenVideo,
+                                onOpenImage = onOpenImage,
+                                onOpenDynamic = onOpenDynamic,
+                                onWatchLater = onWatchLater,
+                                onOpenLive = onOpenLive,
+                                currentMid = currentMid,
+                                onDelete = onDelete,
+                                onLike = onLike,
+                                onOpenHotReply = onOpenHotReply,
+                                rowScrollState = rowScrollState,
+                                rowKey = item.id,
+                                modifier = itemModifier,
+                            )
+                        }
+                    }
+
+                    itemsIndexed(
+                        items = freshItems,
+                        key = { _, item -> item.id },
+                        contentType = { _, _ -> "dynamic-card" },
+                    ) { index, item ->
+                        card(
+                            item,
+                            Modifier
+                                .pinchReflowItemScale(index, itemKey = item.id)
+                                .animateItem(
+                                    fadeInSpec = null,
+                                    fadeOutSpec = null,
+                                    placementSpec = placementSpec,
+                                ),
                         )
                     }
-                }
 
-                items(
-                    items = freshItems,
-                    key = { it.id },
-                    contentType = { "dynamic-card" },
-                ) { card(it) }
+                    if (inserted in 1 until shown.items.size) {
+                        item(key = RefreshDividerKey, span = StaggeredGridItemSpan.FullLine) {
+                            RefreshDivider(
+                                onBackToTop = {
+                                    viewModel.refresh()
+                                    scope.launch { listState.animateScrollToItem(0) }
+                                },
+                            )
+                        }
+                    }
 
-                if (inserted in 1 until shown.items.size) {
-                    item(key = RefreshDividerKey, span = StaggeredGridItemSpan.FullLine) {
-                        RefreshDivider(
-                            onBackToTop = {
-                                viewModel.refresh()
-                                scope.launch { listState.animateScrollToItem(0) }
-                            },
+                    itemsIndexed(
+                        items = olderItems,
+                        key = { _, item -> item.id },
+                        contentType = { _, _ -> "dynamic-card" },
+                    ) { index, item ->
+                        card(
+                            item,
+                            Modifier
+                                .pinchReflowItemScale(index, itemKey = item.id)
+                                .animateItem(
+                                    fadeInSpec = null,
+                                    fadeOutSpec = null,
+                                    placementSpec = placementSpec,
+                                ),
                         )
                     }
-                }
 
-                items(
-                    items = olderItems,
-                    key = { it.id },
-                    contentType = { "dynamic-card" },
-                ) { card(it) }
-
-                if (shown.items.isNotEmpty()) {
-                    item(key = "footer", span = StaggeredGridItemSpan.FullLine) {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            if (state.isLoadingMore) {
-                                LoadingState()
-                            } else {
-                                Text(
-                                    text = "没有更多了",
-                                    color = COUITheme.colorScheme.onSurfaceSecondary,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.padding(vertical = 16.dp),
-                                )
+                    if (shown.items.isNotEmpty()) {
+                        item(key = "footer", span = StaggeredGridItemSpan.FullLine) {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                if (state.isLoadingMore) {
+                                    LoadingState(verticalPadding = 16.dp, compact = true)
+                                } else {
+                                    Text(
+                                        text = "没有更多了",
+                                        color = COUITheme.colorScheme.onSurfaceSecondary,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(vertical = 16.dp),
+                                    )
+                                }
                             }
                         }
                     }

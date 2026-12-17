@@ -21,6 +21,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import erl.bilico.data.util.isPortraitVideoAspect
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -49,12 +50,14 @@ internal fun computeDetailBottomShiftPx(
     minSlotPx: Float,
     playing: Boolean,
     rawSlotHeight: Float,
+    expandPortraitInitially: Boolean = false,
 ): Float {
     if (portW <= 0 || portH <= 0) return 0f
     val sixteenNine = min(portW * 9f / 16f, portH * 0.7f)
     val full = maxOf(sixteenNine, min(portW / aspect, portH * 0.7f))
+    val initial = if (expandPortraitInitially && isPortraitVideoAspect(aspect)) full else sixteenNine
     val floor = computePortraitSlotFloor(portW, portH, aspect, minSlotPx, playing)
-    val videoH = (rawSlotHeight.takeIf { it > 0f } ?: sixteenNine).coerceIn(floor, full)
+    val videoH = (rawSlotHeight.takeIf { it > 0f } ?: initial).coerceIn(floor, full)
     val detailTop = (videoH - minSlotPx).roundToInt().coerceAtLeast(0)
     val detailMeasureTop = (floor - minSlotPx).roundToInt().coerceAtLeast(0)
     return (detailTop - detailMeasureTop).coerceAtLeast(0).toFloat()
@@ -66,6 +69,8 @@ internal val ColorOSMoveEase = CubicBezierEasing(0.3f, 0.0f, 0.1f, 1.0f)
 
 internal const val ORIENTATION_SETTLE_TIMEOUT_MS = 1500L
 
+internal const val LANDSCAPE_EXIT_SETTLE_CHECK_MS = 280L
+
 /** 横屏分栏与全屏之间左右扩展 / 收回的动画时长。 */
 private const val LANDSCAPE_FULLSCREEN_TRANSITION_MS = 320
 
@@ -74,27 +79,29 @@ internal fun isPortraitVideoStage(videoAspect: Float, inLandscapeFullscreen: Boo
 
 /**
  * 横屏分栏 ↔ 全屏的横向扩展进度：0 表示停在左侧分栏宽度，1 表示铺满全屏。
- * 只在同一横屏窗口内切换全屏时补间；转屏、切换竖屏舞台或开关横屏设置都直接吸附到目标值。
+ * 只在同一横屏窗口内切换全屏时补间；转屏或开关横屏设置时直接吸附到目标值。
  */
 @Composable
 internal fun rememberLandscapeExpand(
     fullscreen: Boolean,
     windowLandscape: Boolean,
-    portraitStage: Boolean,
     allowLandscape: Boolean,
+    holdSplitForPortrait: Boolean = false,
 ): Animatable<Float, AnimationVector1D> {
     val expand = remember {
-        Animatable(if (allowLandscape && windowLandscape && !portraitStage && fullscreen) 1f else 0f)
+        Animatable(if (allowLandscape && windowLandscape && fullscreen) 1f else 0f)
     }
     var prevFullscreen by remember { mutableStateOf(fullscreen) }
-    var prevLandscape by remember { mutableStateOf(windowLandscape) }
-    LaunchedEffect(fullscreen, windowLandscape, portraitStage, allowLandscape) {
+    // 只有退出全屏且正在等待窗口切回竖屏时才暂缓收缩，避免进入全屏时因 holdSplitForPortrait 翻为 true 而打断动画。
+    val waitPortraitReturn = !fullscreen && windowLandscape && holdSplitForPortrait
+    LaunchedEffect(fullscreen, windowLandscape, allowLandscape, waitPortraitReturn) {
+        if (waitPortraitReturn) {
+            expand.snapTo(1f)
+            return@LaunchedEffect
+        }
         val target = if (fullscreen) 1f else 0f
-        val animate = allowLandscape && windowLandscape && !portraitStage &&
-            fullscreen != prevFullscreen &&
-            windowLandscape == prevLandscape
+        val animate = allowLandscape && windowLandscape && fullscreen != prevFullscreen
         prevFullscreen = fullscreen
-        prevLandscape = windowLandscape
         if (animate) {
             expand.animateTo(
                 target,

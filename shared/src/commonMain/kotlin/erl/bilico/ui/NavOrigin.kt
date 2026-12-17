@@ -22,6 +22,8 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import erl.bilico.platform.platformUseRasterizedExitSnapshot
+import erl.bilico.platform.platformUsesOffscreenExpandCompositing
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 
 /**
@@ -51,7 +53,23 @@ class ExpandOrigin(
     val layer: GraphicsLayer,
     val cornerRadius: Dp = 17.dp,
 ) {
-    var bounds by mutableStateOf<Rect?>(null)
+    private var rawBounds: Rect? = null
+    private var boundsSignal by mutableIntStateOf(0)
+
+    var bounds: Rect?
+        get() {
+            boundsSignal
+            return rawBounds
+        }
+        set(value) {
+            val prev = rawBounds
+            rawBounds = value
+            if ((prev == null) != (value == null) || recording ||
+                (prev != null && value != null && (prev.width != value.width || prev.height != value.height))
+            ) {
+                boundsSignal++
+            }
+        }
 
     /** 拍一下让卡片重画并重录 [layer]。快照取的是点击那一刻的卡片样子。 */
     var refreshKey by mutableIntStateOf(0)
@@ -102,12 +120,19 @@ fun Modifier.expandOrigin(origin: ExpandOrigin): Modifier {
             val hidden = visibility?.isHidden(origin, currentEntry) == true
             if (origin.recording) {
                 val key = origin.refreshKey
-                origin.layer.setOffscreenCaching(true)
+                val rasterizeCard = platformUseRasterizedExitSnapshot || !platformUsesOffscreenExpandCompositing
                 if (capturedRefreshKey[0] != key) {
                     origin.layer.record { this@drawWithContent.drawContent() }
-                    origin.rasterBitmap = rasterizeLayerToImageBitmap(origin.layer)
+                    origin.rasterBitmap = if (rasterizeCard) {
+                        rasterizeLayerToImageBitmap(origin.layer, scale = 1f)
+                    } else {
+                        null
+                    }
+                    origin.layer.setOffscreenCaching(origin.rasterBitmap == null)
                     origin.rasterKey = key
                     capturedRefreshKey[0] = key
+                } else {
+                    origin.layer.setOffscreenCaching(origin.rasterBitmap == null)
                 }
                 if (!hidden) {
                     val bmp = origin.rasterBitmap

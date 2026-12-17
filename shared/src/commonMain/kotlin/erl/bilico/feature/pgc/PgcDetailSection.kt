@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import erl.bilico.di.AppContainer
+import erl.bilico.feature.comment.CommentSkeletonList
 import erl.bilico.feature.comment.CommentTab
 import erl.bilico.feature.comment.ReplyDetailOverlay
 import erl.bilico.feature.comment.ReplyThreadController
@@ -130,11 +131,12 @@ internal fun PgcDetailSection(
             modifier = Modifier
                 .fillMaxSize()
                 .drawWithContent { if (!replyThread.coverOpaque) drawContent() }
-                .layerBackdropIf(BlurEffectsEnabled, detailLayerBackdrop)
+                .layerBackdropIf(BlurEffectsEnabled && barBlurActive, detailLayerBackdrop)
                 .background(pageBg),
-            beyondViewportPageCount = 0,
+            beyondViewportPageCount = if (blurActive) 1 else 0,
             key = { PGC_DETAIL_PAGES[it] },
         ) { page ->
+            erl.bilico.ui.components.PagerPageVisibilityScope(detailPager, page) {
             when (page) {
                 0 -> PgcInfoTab(
                     detail = state.detail,
@@ -154,8 +156,8 @@ internal fun PgcDetailSection(
                 )
 
                 else -> {
-                    if (aid > 0L) {
-                        CompositionLocalProvider(LocalCommentSeek provides onSeekCommentMs) {
+                    when {
+                        aid > 0L -> CompositionLocalProvider(LocalCommentSeek provides onSeekCommentMs) {
                             CommentTab(
                                 container = container,
                                 oid = aid,
@@ -170,8 +172,15 @@ internal fun PgcDetailSection(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
-                    } else {
-                        EmptyState(
+
+                        state.isLoading || (state.detail == null && state.error == null) -> CommentSkeletonList(
+                            topInset = contentTop,
+                            topGap = 0.dp,
+                            bottomInset = navBarBottom,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+
+                        else -> EmptyState(
                             text = "暂无评论",
                             modifier = Modifier
                                 .fillMaxSize()
@@ -179,6 +188,7 @@ internal fun PgcDetailSection(
                         )
                     }
                 }
+            }
             }
         }
 

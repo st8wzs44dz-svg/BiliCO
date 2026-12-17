@@ -1,5 +1,12 @@
 package erl.bilico.feature.video
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -7,8 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,15 +39,17 @@ import erl.bilico.data.model.VideoEpisode
 import erl.bilico.data.repository.BlockSnapshot
 import erl.bilico.data.settings.DanmakuSettings
 import erl.bilico.data.settings.SettingsRepository
+import erl.bilico.data.util.VideoAspectCache
 import erl.bilico.di.AppContainer
 import erl.bilico.di.LocalAppContainer
+import erl.bilico.platform.DeviceSensorOrientation
 import erl.bilico.platform.LocalScreenConfig
 import erl.bilico.platform.PlatformContext
 import erl.bilico.platform.PlatformOrientation
 import erl.bilico.platform.currentWindowLandscapeOrientation
-import erl.bilico.platform.rememberDeviceOrientationSide
+import erl.bilico.platform.platformSupportsOrientationAngleThreshold
+import erl.bilico.platform.rememberDeviceOrientationReading
 import erl.bilico.platform.shareText
-import erl.bilico.platform.uptimeMillis
 import erl.bilico.player.BiliPlayer
 import erl.bilico.player.BiliPlayerListener
 import erl.bilico.player.PlaybackBridge
@@ -51,8 +62,6 @@ import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-
-internal const val MANUAL_FULLSCREEN_COOLDOWN_MS = 3000L
 
 internal fun currentLandscapeSide(context: PlatformContext): Int =
     if (currentWindowLandscapeOrientation(context) == PlatformOrientation.LandscapeLeft) -1 else 1
@@ -87,53 +96,6 @@ internal fun submitDanmaku(
     }
 }
 
-internal data class SplitVideoHistoryEntry(
-    val route: Route.Video,
-    val cachedState: VideoUiState?,
-)
-
-@Stable
-internal class SplitVideoHistoryController(
-    val entries: androidx.compose.runtime.snapshots.SnapshotStateList<SplitVideoHistoryEntry>,
-) {
-    var restoredState by mutableStateOf<VideoUiState?>(null)
-
-    fun pushOrOpen(
-        windowLandscape: Boolean,
-        nav: NavState,
-        currentBvid: String,
-        currentCid: Long,
-        positionMs: Long,
-        offline: Boolean,
-        promoted: Boolean,
-        cachedState: VideoUiState?,
-        onBeforeSwitch: (Long) -> Unit,
-        nextRoute: Route.Video,
-    ) {
-        if (!windowLandscape) {
-            nav.push(nextRoute)
-            return
-        }
-        val posSec = positionMs / 1000L
-        onBeforeSwitch(posSec)
-        entries.add(
-            SplitVideoHistoryEntry(
-                route = Route.Video(currentBvid, posSec, currentCid, offline = offline, promoted = promoted),
-                cachedState = cachedState,
-            ),
-        )
-        nav.replaceTop(nextRoute)
-    }
-
-    fun popToPrevious(nav: NavState, positionMs: Long, onBeforeSwitch: (Long) -> Unit): Boolean {
-        val prev = entries.removeLastOrNull() ?: return false
-        onBeforeSwitch(positionMs / 1000L)
-        restoredState = prev.cachedState
-        nav.replaceTop(prev.route)
-        return true
-    }
-}
-
 internal fun VideoUiState.qualityLabel(): String? {
     val source = source ?: return null
     val active = source.qualities.firstOrNull { it.quality == activeQuality }
@@ -161,52 +123,88 @@ internal fun rememberPlayerFullscreenController(
     val settings = LocalAppContainer.current?.settings
     val allowLandscape = settings?.allowLandscape?.collectAsStateWithLifecycle()?.value ?: true
     val landscapeAutoFullscreen = settings?.landscapeAutoFullscreen?.collectAsStateWithLifecycle()?.value ?: false
+    val angleDegrees = settings?.autoRotateAngleDegrees?.collectAsStateWithLifecycle()?.value ?: 30
+    val delayMs = settings?.autoRotateDelayMs?.collectAsStateWithLifecycle()?.value ?: 500
+    val ignoreSystemLock = settings?.autoRotateIgnoreSystemLock?.collectAsStateWithLifecycle()?.value ?: false
     var fullscreen by rememberSaveable {
         mutableStateOf(windowLandscape && allowLandscape && landscapeAutoFullscreen)
     }
-    val portraitStage = isPortraitVideoStage(videoAspect, fullscreen && windowLandscape)
+    val rotatesInPlace = rememberFullscreenRotationPolicy().rotateInPlace
+    val portraitStage = isPortraitVideoStage(
+        videoAspect,
+        fullscreen && (windowLandscape || rotatesInPlace),
+    )
     val allowAutoLandscape = videoAspect >= 1f
     val autoFullscreenOnSensor = landscapeAutoFullscreen || !allowLandscape
-    val deviceSide = rememberDeviceOrientationSide(if (orientationEnabled) autoRotateMode else 0)
-    var manualFullscreenExit by rememberSaveable { mutableStateOf(false) }
-    var lastManualActionTime by remember { mutableLongStateOf(0L) }
-    var manualEnterAwaitingLandscape by remember { mutableStateOf(false) }
+    val sensorEnabled = orientationEnabled && autoRotateMode > 0
+    val checkIsAutoRotate = platformSupportsOrientationAngleThreshold && !ignoreSystemLock
+    val reading = rememberDeviceOrientationReading(
+        mode = if (sensorEnabled) autoRotateMode else 0,
+        angleDegrees = angleDegrees,
+        delayMs = delayMs,
+    )
+    var deviceSide by remember { mutableIntStateOf(0) }
+    var isManualFS by rememberSaveable { mutableStateOf(false) }
+    var lastHandledSequence by remember { mutableLongStateOf(0L) }
     val applyFullscreen: (Boolean) -> Unit = { value ->
-        lastManualActionTime = uptimeMillis()
-        manualFullscreenExit = !value
-        manualEnterAwaitingLandscape = value && allowAutoLandscape && deviceSide == 0
+        isManualFS = true
         fullscreen = value
     }
 
-    var wasLandscape by remember { mutableStateOf(deviceSide != 0) }
     LaunchedEffect(
-        deviceSide,
-        manualFullscreenExit,
-        manualEnterAwaitingLandscape,
+        reading,
+        sensorEnabled,
+        checkIsAutoRotate,
         allowAutoLandscape,
         autoFullscreenOnSensor,
         inPipMode,
     ) {
-        if (inPipMode) return@LaunchedEffect
-        if (!allowAutoLandscape) {
-            manualEnterAwaitingLandscape = false
-            wasLandscape = deviceSide != 0
+        if (!sensorEnabled) {
+            deviceSide = 0
+            lastHandledSequence = 0L
             return@LaunchedEffect
         }
-        val now = uptimeMillis()
-        val inCooldown = lastManualActionTime > 0L &&
-            now - lastManualActionTime < MANUAL_FULLSCREEN_COOLDOWN_MS
-        if (deviceSide != 0) {
-            if (manualEnterAwaitingLandscape) manualEnterAwaitingLandscape = false
-            if (manualFullscreenExit && !inCooldown) manualFullscreenExit = false
-            if (autoFullscreenOnSensor && !manualFullscreenExit && !inCooldown && !fullscreen) fullscreen = true
-        } else {
-            if (manualFullscreenExit) manualFullscreenExit = false
-            if (wasLandscape && !inCooldown && !manualEnterAwaitingLandscape && fullscreen) {
-                fullscreen = false
+        if (reading.sequence < lastHandledSequence) {
+            lastHandledSequence = 0L
+        }
+        if (reading.sequence == 0L || reading.sequence == lastHandledSequence) {
+            return@LaunchedEffect
+        }
+        lastHandledSequence = reading.sequence
+        if (inPipMode) return@LaunchedEffect
+
+        val orientation = reading.orientation ?: return@LaunchedEffect
+        when (orientation) {
+            DeviceSensorOrientation.PortraitUp -> deviceSide = 0
+            DeviceSensorOrientation.LandscapeLeft -> deviceSide = -1
+            DeviceSensorOrientation.LandscapeRight -> deviceSide = 1
+            DeviceSensorOrientation.PortraitDown -> Unit
+        }
+        if (checkIsAutoRotate &&
+            !reading.isSystemAutoRotate &&
+            (!fullscreen ||
+                !allowAutoLandscape ||
+                orientation == DeviceSensorOrientation.PortraitUp ||
+                orientation == DeviceSensorOrientation.PortraitDown)
+        ) {
+            return@LaunchedEffect
+        }
+        when (orientation) {
+            DeviceSensorOrientation.PortraitUp -> {
+                if (autoFullscreenOnSensor && allowAutoLandscape && fullscreen && !isManualFS) {
+                    fullscreen = false
+                }
+            }
+            DeviceSensorOrientation.PortraitDown -> Unit
+            DeviceSensorOrientation.LandscapeLeft,
+            DeviceSensorOrientation.LandscapeRight,
+            -> {
+                if (autoFullscreenOnSensor && allowAutoLandscape && !fullscreen) {
+                    isManualFS = false
+                    fullscreen = true
+                }
             }
         }
-        wasLandscape = deviceSide != 0
     }
 
     return PlayerFullscreenController(
@@ -237,6 +235,7 @@ internal fun VideoScreenDialogs(
     onDismissDanmakuSettings: () -> Unit = {},
     chapterDialogVisible: Boolean = false,
     chapters: List<VideoChapter> = emptyList(),
+    showChapterThumbnails: Boolean = true,
     positionMs: Long = 0L,
     onSelectChapter: (VideoChapter) -> Unit = {},
     onDismissChapter: () -> Unit = {},
@@ -280,6 +279,7 @@ internal fun VideoScreenDialogs(
             positionMs = positionMs,
             onSelectChapter = onSelectChapter,
             onDismiss = onDismissChapter,
+            showThumbnails = showChapterThumbnails,
             inlineInStage = inlineInStage,
         )
     }
@@ -368,6 +368,7 @@ internal fun BindPlayerEvents(
     player: BiliPlayer,
     viewModel: VideoViewModel,
     container: AppContainer,
+    bvid: String,
     onPlayingChanged: (Boolean) -> Unit,
     onBufferingChanged: (Boolean) -> Unit,
     onPlayIntentChanged: (Boolean) -> Unit = {},
@@ -384,13 +385,16 @@ internal fun BindPlayerEvents(
     val currentOnEnded by rememberUpdatedState(onPlaybackEnded)
     val currentOnLeaveEnded by rememberUpdatedState(onPlaybackLeaveEnded)
     val currentViewModel by rememberUpdatedState(viewModel)
+    val currentBvid by rememberUpdatedState(bvid)
 
-    DisposableEffect(player) {
+    fun ownsCurrentMedia(): Boolean = PlaybackBridge.isRouteMediaOwned(player, currentBvid)
+
+    DisposableEffect(player, bvid) {
         currentOnPlaying(player.isPlaying)
         currentOnBuffering(player.playbackState == PlayerStates.STATE_BUFFERING)
         currentOnPlayIntent(player.hasPlayIntent)
         val initialSize = player.videoSize
-        if (initialSize.width > 0 && initialSize.height > 0) {
+        if (ownsCurrentMedia() && initialSize.width > 0 && initialSize.height > 0) {
             currentOnAspect(initialSize.width.toFloat() / initialSize.height.toFloat())
         }
         val listener = object : BiliPlayerListener {
@@ -404,7 +408,7 @@ internal fun BindPlayerEvents(
             }
 
             override fun onVideoSizeChanged(width: Int, height: Int) {
-                if (width > 0 && height > 0) {
+                if (ownsCurrentMedia() && width > 0 && height > 0) {
                     currentOnAspect(width.toFloat() / height.toFloat())
                 }
             }
@@ -440,19 +444,39 @@ internal fun BoxScope.VideoMessageToast(
     inPipMode: Boolean,
     inFullscreen: Boolean = false,
 ) {
-    if (message != null && !inPipMode) {
-        Text(
-            text = message,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .then(if (inFullscreen) Modifier else Modifier.navigationBarsPadding())
-                .padding(bottom = if (inFullscreen) 64.dp else 96.dp)
-                .clip(SquircleShape(8.dp))
-                .background(Color(0xCC000000))
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            style = COUITheme.textStyles.footnote1,
-            color = Color.White,
-        )
+    val shouldShow = message != null && !inPipMode
+    var retainedMessage by remember { mutableStateOf(message) }
+    val visibilityState = remember { MutableTransitionState(shouldShow) }
+    visibilityState.targetState = shouldShow
+    SideEffect {
+        if (message != null) {
+            retainedMessage = message
+        } else if (visibilityState.isIdle && !visibilityState.currentState) {
+            retainedMessage = null
+        }
+    }
+    AnimatedVisibility(
+        visibleState = visibilityState,
+        enter = fadeIn(tween(220, easing = ColorOSMoveEase)) +
+            slideInVertically(tween(220, easing = ColorOSMoveEase)) { it },
+        exit = fadeOut(tween(180, easing = ColorOSMoveEase)) +
+            slideOutVertically(tween(180, easing = ColorOSMoveEase)) { it },
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .then(if (inFullscreen) Modifier else Modifier.navigationBarsPadding())
+            .padding(bottom = if (inFullscreen) 64.dp else 96.dp),
+    ) {
+        retainedMessage?.let { text ->
+            Text(
+                text = text,
+                modifier = Modifier
+                    .clip(SquircleShape(8.dp))
+                    .background(Color(0xCC000000))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                style = COUITheme.textStyles.footnote1,
+                color = Color.White,
+            )
+        }
     }
 }
 
@@ -533,7 +557,8 @@ internal fun handleVideoPlaybackEnded(
     state: VideoUiState,
     bvid: String = viewModel.currentBvid,
     blocks: BlockSnapshot = BlockSnapshot(),
-    onPromptAutoNextRecommend: ((FeedVideo) -> Unit)? = null,
+    popupIncludesSelections: Boolean = false,
+    onPromptAutoNextRecommend: ((AutoNextTarget) -> Unit)? = null,
     onAutoNavigateVideo: ((String) -> Unit)? = null,
 ) {
     PlaybackBridge.activeMediaId.takeIf { it.isNotEmpty() }?.let(PlaybackPositions::forget)
@@ -549,7 +574,14 @@ internal fun handleVideoPlaybackEnded(
             val queued = nav.playQueue.next(loop = true)
             if (queued != null) {
                 onAutoNavigateVideo?.invoke(queued.video.bvid)
-                nav.replaceTop(Route.Video(queued.video.bvid, queued.startSec))
+                nav.replaceTop(
+                    Route.Video(
+                        bvid = queued.video.bvid,
+                        startSec = queued.startSec,
+                        cover = queued.video.cover,
+                        initialAspect = VideoAspectCache.resolve(queued.video.bvid, queued.video.aspect),
+                    ),
+                )
                 return
             }
             if (playNextCollectionEpisode(liveState, bvid, loop = true, player, viewModel, nav, onAutoNavigateVideo)) return
@@ -558,19 +590,65 @@ internal fun handleVideoPlaybackEnded(
             player.play()
         }
         PlaybackEndMode.AUTO_NEXT -> {
-            if (viewModel.playNextPart(loop = false)) return
-            val queued = nav.playQueue.next()
-            if (queued != null) {
-                onAutoNavigateVideo?.invoke(queued.video.bvid)
-                nav.replaceTop(Route.Video(queued.video.bvid, queued.startSec))
-                return
+            val detail = liveState.detail
+            val resolvedBvid = detail?.bvid?.ifBlank { bvid } ?: bvid
+            val currentCid = liveState.selectedCid.takeIf { it > 0L } ?: detail?.cid ?: 0L
+            val nextPartIndex = liveState.selectedPartIndex + 1
+            val nextPart = detail?.pages?.getOrNull(nextPartIndex)
+            if (nextPart != null) {
+                if (popupIncludesSelections && onPromptAutoNextRecommend != null) {
+                    val partTitle = nextPart.title.ifBlank { "第 ${nextPart.index} P" }
+                    onPromptAutoNextRecommend(
+                        AutoNextTarget.Part(
+                            bvid = resolvedBvid,
+                            partIndex = nextPartIndex,
+                            cid = nextPart.cid,
+                            title = "P${nextPart.index} $partTitle",
+                            cover = detail.cover,
+                        ),
+                    )
+                    return
+                }
+                if (viewModel.playNextPart(loop = false)) return
             }
-            if (playNextCollectionEpisode(liveState, bvid, loop = false, player, viewModel, nav, onAutoNavigateVideo)) return
+            val nextQueued = nav.playQueue.peekNext()
+            if (nextQueued != null) {
+                if (onPromptAutoNextRecommend != null) {
+                    onPromptAutoNextRecommend(AutoNextTarget.Queue(nextQueued))
+                    return
+                }
+                val queued = nav.playQueue.next()
+                if (queued != null) {
+                    onAutoNavigateVideo?.invoke(queued.video.bvid)
+                    nav.replaceTop(
+                        Route.Video(
+                            bvid = queued.video.bvid,
+                            startSec = queued.startSec,
+                            cover = queued.video.cover,
+                            initialAspect = VideoAspectCache.resolve(queued.video.bvid, queued.video.aspect),
+                        ),
+                    )
+                    return
+                }
+            }
+            val nextEpisode = resolveNextCollectionEpisode(detail, resolvedBvid, currentCid, loop = false)
+            if (nextEpisode != null) {
+                if (popupIncludesSelections && onPromptAutoNextRecommend != null) {
+                    onPromptAutoNextRecommend(
+                        AutoNextTarget.Episode(
+                            episode = nextEpisode,
+                            cover = detail?.cover.orEmpty(),
+                        ),
+                    )
+                    return
+                }
+                if (playNextCollectionEpisode(liveState, bvid, loop = false, player, viewModel, nav, onAutoNavigateVideo)) return
+            }
             val next = liveState.related.firstOrNull { candidate ->
                 candidate.bvid != bvid && blocks.shouldShowFeedVideo(candidate, isRelated = true)
             } ?: return
             if (onPromptAutoNextRecommend != null) {
-                onPromptAutoNextRecommend(next)
+                onPromptAutoNextRecommend(AutoNextTarget.Recommend(next))
             } else {
                 onAutoNavigateVideo?.invoke(next.bvid)
                 nav.replaceTop(Route.Video(next.bvid, 0L))

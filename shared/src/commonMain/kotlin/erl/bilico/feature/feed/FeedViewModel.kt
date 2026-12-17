@@ -6,13 +6,16 @@ import erl.bilico.data.model.FeedVideo
 import erl.bilico.data.repository.FeedRepository
 import erl.bilico.data.session.SessionRepository
 import erl.bilico.data.settings.SettingsRepository
+import erl.bilico.data.util.VideoAspectCache
 import erl.bilico.platform.PlatformContext
 import erl.bilico.platform.currentTimeMillis
+import erl.bilico.ui.components.awaitChoreographyAndSpin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -53,6 +56,8 @@ class FeedViewModel(
             // 先把上次的内容原样摆出来，不转圈；要不要后台拉新看设置。
             nextPage = 2
             _state.value = FeedUiState(items = cached, isInitialLoading = false)
+            cached.forEach { VideoAspectCache.recordIfAbsent(it.bvid, it.aspect) }
+            enrichVideoAspectsAsync(cached)
         }
         if (cached == null || settings.feed.refreshOnLaunch.value) refresh(silent = true)
         viewModelScope.launch {
@@ -73,17 +78,18 @@ class FeedViewModel(
     }
 
     /** [silent] 为真时不显示下拉刷新头：启动时在缓存内容底下悄悄拉新。 */
-    fun refresh(silent: Boolean = false) {
-        if (!silent) {
-            // 下拉刷新只认 isRefreshing 的「升起 → 落下」：首次启动静默刷新在路上或列表为空时也必须先升起，
-            // 否则 FullPagePullToRefresh 等不到 true -> false 信号，会永远卡在「刷新中…」不显示「刷新完成」。
-            if (!_state.value.isRefreshing) {
-                refreshFlagRaisedAtMs = currentTimeMillis()
-            }
-            _state.update { it.copy(isInitialLoading = false, isRefreshing = true) }
-        }
+    fun refresh(
+        silent: Boolean = false,
+        minimumSpinMillis: Long = 0L,
+        minAfterBarrierMillis: Long = 0L,
+        waitBeforeCommit: (suspend () -> Long?)? = null,
+    ) {
         if (inFlight) return
+        if (!silent && !_state.value.isRefreshing) {
+            refreshFlagRaisedAtMs = currentTimeMillis()
+        }
         inFlight = true
+        val startedAt = currentTimeMillis()
         _state.update {
             it.copy(
                 isInitialLoading = silent && it.items.isEmpty(),
@@ -92,7 +98,13 @@ class FeedViewModel(
             )
         }
         viewModelScope.launch {
-            repository.recommend(1, count = settings.feed.refreshCount.value)
+            settings.loaded.first { it }
+            val knownIds = _state.value.items.mapTo(HashSet()) { it.bvid }
+            val result = repository.recommend(1, count = settings.feed.refreshCount.value, excludeBvids = knownIds)
+            if (!silent && _state.value.items.isNotEmpty()) {
+                awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
+            }
+            result
                 .onSuccess { list ->
                     nextPage = 2
                     val delayMs = remainingRefreshHoldMs()
@@ -127,6 +139,7 @@ class FeedViewModel(
                     }
                     saveCache()
                     enrichUpProfilesAsync(list)
+                    enrichVideoAspectsAsync(list)
                     if (delayMs > 0L) {
                         delay(delayMs)
                         _state.update { it.copy(isRefreshing = false) }
@@ -157,7 +170,8 @@ class FeedViewModel(
         _state.update { it.copy(isLoadingMore = true) }
         viewModelScope.launch {
             val page = nextPage
-            repository.recommend(page)
+            val knownIds = current.items.mapTo(HashSet()) { it.bvid }
+            repository.recommend(page, excludeBvids = knownIds)
                 .onSuccess { list ->
                     val delayMs = remainingRefreshHoldMs()
                     if (list.isEmpty()) {
@@ -179,6 +193,7 @@ class FeedViewModel(
                         }
                         saveCache()
                         enrichUpProfilesAsync(list)
+                        enrichVideoAspectsAsync(list)
                     }
                     if (delayMs > 0L) {
                         delay(delayMs)
@@ -213,23 +228,67 @@ class FeedViewModel(
         viewModelScope.launch {
             val profiles = repository.fetchMissingUpProfiles(missingMids)
             if (profiles.isEmpty()) return@launch
-            var updatedAny = false
-            _state.update { current ->
-                var changed = false
-                val updated = current.items.map { video ->
-                    if (video.upFace.isNotBlank() || video.upMid <= 0L) return@map video
-                    val profile = profiles[video.upMid] ?: return@map video
-                    changed = true
-                    video.copy(
-                        upFace = profile.face,
-                        officialType = if (video.officialType == -1) profile.officialType else video.officialType,
-                    )
-                }
-                updatedAny = changed
-                if (changed) current.copy(items = updated) else current
+            applyVideoEnrichment { video ->
+                if (video.upFace.isNotBlank() || video.upMid <= 0L) return@applyVideoEnrichment null
+                val profile = profiles[video.upMid] ?: return@applyVideoEnrichment null
+                video.copy(
+                    upFace = profile.face,
+                    officialType = if (video.officialType == -1) profile.officialType else video.officialType,
+                )
             }
-            if (updatedAny) saveCache()
         }
+    }
+
+    private fun enrichVideoAspectsAsync(videos: List<FeedVideo>) {
+        val missingBvids = videos.asSequence()
+            .filter { it.aspect <= 0f && it.bvid.isNotBlank() }
+            .map { it.bvid }
+            .distinct()
+            .toList()
+        if (missingBvids.isEmpty()) return
+        viewModelScope.launch {
+            val cachedAspects = buildMap {
+                missingBvids.forEach { bvid ->
+                    val cached = VideoAspectCache.resolve(bvid)
+                    if (cached > 0f) put(bvid, cached)
+                }
+            }
+            if (cachedAspects.isNotEmpty()) {
+                applyVideoEnrichment { video ->
+                    if (video.aspect > 0f) return@applyVideoEnrichment null
+                    val aspect = cachedAspects[video.bvid] ?: return@applyVideoEnrichment null
+                    video.copy(aspect = aspect)
+                }
+            }
+            val remaining = missingBvids.filterNot { it in cachedAspects }
+            if (remaining.isEmpty()) return@launch
+            val fetched = repository.fetchMissingVideoAspects(remaining)
+            if (fetched.isEmpty()) return@launch
+            applyVideoEnrichment { video ->
+                if (video.aspect > 0f) return@applyVideoEnrichment null
+                val aspect = fetched[video.bvid] ?: return@applyVideoEnrichment null
+                video.copy(aspect = aspect)
+            }
+        }
+    }
+
+    private fun applyVideoEnrichment(transform: (FeedVideo) -> FeedVideo?) {
+        var updatedAny = false
+        _state.update { current ->
+            var changed = false
+            val updated = current.items.map { video ->
+                val enriched = transform(video)
+                if (enriched != null) {
+                    changed = true
+                    enriched
+                } else {
+                    video
+                }
+            }
+            updatedAny = changed
+            if (changed) current.copy(items = updated) else current
+        }
+        if (updatedAny) saveCache()
     }
 
     private fun saveCache() {

@@ -53,16 +53,3 @@ expect suspend fun dlDownloadFileRange(
     finalPath: String,
     onProgress: (downloadedBytes: Long, totalBytes: Long, speedBytesPerSec: Long) -> Unit,
 ): Long
-
-/**
- * 将本地缓存音视频无损封装为 MP4 或提取 M4A 音频导出到系统公共下载目录（`Download/BiliCO`）。
- * 返回最终导出的文件名；不支持的平台抛出异常。
- */
-expect suspend fun dlExportMediaToDownloads(
-    context: PlatformContext,
-    videoPath: String,
-    audioPath: String?,
-    baseFileName: String,
-    audioOnly: Boolean,
-    onProgress: (Int) -> Unit = {},
-): String
