@@ -26,6 +26,7 @@ import erl.bilico.data.network.BiliClient
 import erl.bilico.data.network.BuvidManager
 import erl.bilico.data.session.SessionRepository
 import erl.bilico.data.util.Formatters
+import erl.bilico.data.util.VideoAspectCache
 import erl.bilico.platform.ioDispatcher
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -527,12 +528,17 @@ class DynamicRepository(
             .ifBlank { BVID_REGEX.find(jumpUrl)?.value.orEmpty() }
             .ifBlank { if (resolvedAid > 0L) Formatters.av2bv(resolvedAid) else "" }
         if (resolvedBvid.isBlank()) return null
+        val resolvedAspect = dimension?.aspectRatio() ?: 0f
+        VideoAspectCache.record(resolvedBvid, resolvedAspect)
         return DynamicVideoCard(
             bvid = resolvedBvid,
             title = title,
             cover = Formatters.normalizeImageUrl(cover),
             durationText = durationText,
             aid = resolvedAid,
+            playText = stat?.play.orEmpty(),
+            danmakuText = stat?.danmaku.orEmpty(),
+            aspect = resolvedAspect,
         )
     }
 

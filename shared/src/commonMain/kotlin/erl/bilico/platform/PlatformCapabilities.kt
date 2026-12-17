@@ -12,6 +12,17 @@ expect val platformNeedsSurfaceViewGuard: Boolean
 /** Android 展开转场使用离屏合成减少 GPU 管线现编掉帧；iOS Metal 直接渲染避免每帧离屏纹理开销。 */
 expect val platformUsesOffscreenExpandCompositing: Boolean
 
+/** C5: 是否允许用户在设置里切换全屏横屏方式（仅 iOS 提供）。 */
+expect val platformSupportsInPlaceFullscreenOption: Boolean
+
+/** 是否支持自定义重力感应倾斜角度阈值与忽略系统方向锁定（仅 Android 提供，与 PiliPlus 一致）。 */
+expect val platformSupportsOrientationAngleThreshold: Boolean
+
+/** 将 iOS 端「系统真横屏」是否启用平滑缩放转场同步到原生控制器。 */
+expect fun syncPlatformIosFullscreenSmoothTransition(enabled: Boolean)
+
+expect val platformUseRasterizedExitSnapshot: Boolean
+
 /** iOS UIKitView 留下的 BlendMode.Clear 透明洞需要根 Backdrop 两趟补底；Android 单趟录制即可。 */
 expect val platformNeedsBackdropHoleFill: Boolean
 

@@ -19,7 +19,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -31,17 +35,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import erl.bilico.ui.AppBarSurface
-import erl.bilico.ui.rememberAppBarVeiledBackdrop
+import erl.bilico.ui.BlurEffectsEnabled
+import io.github.suqi8.coui.kmp.basic.ProvideAppBarMaterialRecorder
+import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
-import erl.bilico.ui.MeIconPalette
+import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
+import io.github.suqi8.coui.kmp.blur.rememberLayeredBackdrop
 import erl.bilico.ui.PinnedBarDensity
 import erl.bilico.ui.components.BackIconButton
 import erl.bilico.ui.components.EmptyState
 import erl.bilico.ui.components.PreferenceDivider
 import erl.bilico.ui.components.SearchClearButton
 import erl.bilico.ui.components.navBottomPadding
+import erl.bilico.ui.components.SettingsBlockIcon
+import erl.bilico.ui.components.SettingsDanmakuIcon
+import erl.bilico.ui.components.SettingsLabIcon
+import erl.bilico.ui.components.SettingsPlayerIcon
+import erl.bilico.ui.components.SettingsSponsorIcon
+import erl.bilico.ui.components.SettingsStorageIcon
 import erl.bilico.ui.glassBarContentTop
-import erl.bilico.ui.meEntryIconColor
 import erl.bilico.ui.pageContainerColor
 import erl.bilico.ui.topBarScrollPx
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
@@ -57,33 +69,30 @@ import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TopAppBarSearchBar
 import io.github.suqi8.coui.kmp.icon.COUIIcons
-import io.github.suqi8.coui.kmp.icon.extended.Blocklist
-import io.github.suqi8.coui.kmp.icon.extended.Contacts
-import io.github.suqi8.coui.kmp.icon.extended.Folder
-import io.github.suqi8.coui.kmp.icon.extended.Forward
-import io.github.suqi8.coui.kmp.icon.extended.Info
-import io.github.suqi8.coui.kmp.icon.extended.Messages
-import io.github.suqi8.coui.kmp.icon.extended.Play
-import io.github.suqi8.coui.kmp.icon.extended.Theme
-import io.github.suqi8.coui.kmp.icon.extended.Update
+import io.github.suqi8.coui.kmp.icon.dualtone.About
+import io.github.suqi8.coui.kmp.icon.dualtone.Account
+import io.github.suqi8.coui.kmp.icon.dualtone.AppUpdate
+import io.github.suqi8.coui.kmp.icon.dualtone.Appearance
+import io.github.suqi8.coui.kmp.icon.dualtone.SettingsGear
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 
-/** 设置页分组元信息，用于在 [SearchResultGroupCard] 顶部绘制分组图标与色彩。 */
+/** 设置页分组元信息，用于在 [SearchResultGroupCard]、一级目录页与横屏导航栏绘制分组图标。 */
 internal enum class SettingsGroup(
     val title: String,
     val icon: ImageVector,
-    val palette: MeIconPalette,
 ) {
-    Display("显示", COUIIcons.Theme, MeIconPalette.Orange),
-    Player("播放器", COUIIcons.Play, MeIconPalette.Blue),
-    Sponsor("空降助手", COUIIcons.Forward, MeIconPalette.Yellow),
-    Danmaku("弹幕", COUIIcons.Messages, MeIconPalette.Green),
-    Block("内容过滤与屏蔽", COUIIcons.Blocklist, MeIconPalette.Orange),
-    Storage("存储", COUIIcons.Folder, MeIconPalette.Yellow),
-    Update("更新", COUIIcons.Update, MeIconPalette.Neutral),
-    About("关于", COUIIcons.Info, MeIconPalette.Neutral),
-    Account("账号", COUIIcons.Contacts, MeIconPalette.Blue),
+    Display("显示", COUIIcons.DualTone.Appearance),
+    Player("播放器", SettingsPlayerIcon),
+    Sponsor("空降助手", SettingsSponsorIcon),
+    Danmaku("弹幕", SettingsDanmakuIcon),
+    Block("内容过滤与屏蔽", SettingsBlockIcon),
+    Storage("存储", SettingsStorageIcon),
+    Update("更新", COUIIcons.DualTone.AppUpdate),
+    About("关于", COUIIcons.DualTone.About),
+    Account("账号", COUIIcons.DualTone.Account),
+    Backup("配置备份", COUIIcons.DualTone.SettingsGear),
+    Lab("实验室", SettingsLabIcon),
 }
 
 /** 一条支持搜索过滤的设置项，渲染时按过滤后的实际位置动态分配 [CardListPosition]。 */
@@ -92,6 +101,7 @@ internal class SettingsEntry(
     val title: String,
     val summary: String = "",
     val keywords: String = "",
+    val visible: Boolean = true,
     val content: @Composable (CardListPosition) -> Unit,
 ) {
     fun matchScore(groupTitle: String, terms: List<String>): Int =
@@ -151,10 +161,16 @@ internal fun filterSettingsGroups(
     val buckets = LinkedHashMap<String, GroupBucket>()
     for (section in groups) {
         for (entry in section.entries) {
+            if (!entry.visible) continue
             val score = entry.matchScore(section.title, terms)
             if (score > 0) {
                 val bucket = buckets.getOrPut(section.headerGroupKey) {
-                    GroupBucket(template = section.copy(key = section.headerGroupKey))
+                    GroupBucket(
+                        template = section.copy(
+                            key = section.headerGroupKey,
+                            title = section.group?.title ?: section.title,
+                        ),
+                    )
                 }
                 bucket.scoredEntries.add(entry to score)
             }
@@ -175,17 +191,40 @@ internal fun SettingsGroupCard(
     entries: List<SettingsEntry>,
     showDividers: Boolean = false,
 ) {
+    val visibleEntries = entries.filter { it.visible }
+    val positionsById = remember(visibleEntries) {
+        buildMap(visibleEntries.size) {
+            visibleEntries.forEachIndexed { visibleIndex, entry ->
+                put(entry.id, visibleIndex to cardPositionFor(visibleIndex, visibleEntries.size))
+            }
+        }
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(0.dp),
         weight = CardDefaults.GroupWeight,
     ) {
-        entries.forEachIndexed { index, entry ->
-            if (showDividers && index > 0) {
-                PreferenceDivider()
+        entries.forEach { entry ->
+            key(entry.id) {
+                val visibleMeta = positionsById[entry.id]
+                var lastPosition by remember {
+                    mutableStateOf(visibleMeta?.second ?: CardListPosition.Middle)
+                }
+                var lastShowDivider by remember {
+                    mutableStateOf(showDividers && (visibleMeta?.first ?: 0) > 0)
+                }
+                if (entry.visible && visibleMeta != null) {
+                    lastPosition = visibleMeta.second
+                    lastShowDivider = showDividers && visibleMeta.first > 0
+                }
+                SettingsExpandableItem(visible = entry.visible) {
+                    if (lastShowDivider) {
+                        PreferenceDivider()
+                    }
+                    entry.content(lastPosition)
+                }
             }
-            entry.content(cardPositionFor(index, entries.size))
         }
     }
 }
@@ -234,7 +273,7 @@ private fun SettingsSearchGroupIcon(group: SettingsGroup) {
         imageVector = group.icon,
         contentDescription = null,
         modifier = Modifier.size(SearchResultGroupCardDefaults.HeaderIconSize),
-        tint = meEntryIconColor(group.palette),
+        tint = COUITheme.colorScheme.primary,
     )
 }
 
@@ -255,6 +294,8 @@ internal fun SettingsSearchResultsLayer(
     listState: LazyListState,
     topBarHeight: Dp,
     modifier: Modifier = Modifier,
+    startPadding: Dp = 12.dp,
+    endPadding: Dp = 12.dp,
 ) {
     val snapshot = remember(query, terms, filteredGroups) {
         SettingsSearchSnapshot(query = query, terms = terms, groups = filteredGroups)
@@ -270,7 +311,9 @@ internal fun SettingsSearchResultsLayer(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(
+                        start = startPadding,
                         top = glassBarContentTop(topBarHeight, SearchResultGroupCardDefaults.FirstCardTopSpacing),
+                        end = endPadding,
                         bottom = 24.dp + navBottomPadding(),
                     ),
             ) {
@@ -285,9 +328,9 @@ internal fun SettingsSearchResultsLayer(
                     .scrollEndHaptic()
                     .testTag("settings_search_results_list"),
                 contentPadding = PaddingValues(
-                    start = 12.dp,
+                    start = startPadding,
                     top = glassBarContentTop(topBarHeight, SearchResultGroupCardDefaults.FirstCardTopSpacing),
-                    end = 12.dp,
+                    end = endPadding,
                     bottom = 24.dp + navBottomPadding(),
                 ),
                 verticalArrangement = Arrangement.spacedBy(SearchResultGroupCardDefaults.CardSpacing),
@@ -322,6 +365,7 @@ internal fun SettingsSearchTopBar(
     onBack: () -> Unit,
     listState: LazyListState,
     scrollPxOverride: (() -> Float)? = null,
+    leadingInset: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val pageColor = pageContainerColor()
@@ -331,26 +375,43 @@ internal fun SettingsSearchTopBar(
         val barRowHeight = TopAppBarDefaults.SmallTopAppBarCenterHeight
         val pageBarHeight = statusBarTop + barRowHeight
         Box(modifier.fillMaxWidth()) {
+            val barBlurEnabled = BlurEffectsEnabled
             val barScrollFraction: () -> Float = {
-                val px = scrollPxOverride?.invoke() ?: listState.topBarScrollPx()
-                AppBarBlurOverlayDefaults.scrollAlpha(px, density)
+                if (barBlurEnabled) {
+                    val px = scrollPxOverride?.invoke() ?: listState.topBarScrollPx()
+                    AppBarBlurOverlayDefaults.scrollAlpha(px, density)
+                } else {
+                    1f
+                }
             }
-            val barButtonBackdrop = rememberAppBarVeiledBackdrop(
-                containerColor = pageColor,
-                scrollFraction = barScrollFraction,
-            )
-            AppBarSurface(
-                modifier = Modifier.fillMaxWidth(),
-                containerColor = pageColor,
-                scrollFraction = barScrollFraction,
-            ) {
-                Box(Modifier.fillMaxWidth().height(pageBarHeight))
+            val upstream = LocalBackdrop.current
+            val upstreamLayer = upstream as? LayerBackdrop
+            val barLayer = if (barBlurEnabled && upstream != null) {
+                if (upstreamLayer != null) rememberLayerBackdrop(upstream = upstreamLayer) else rememberLayerBackdrop()
+            } else {
+                null
+            }
+            val barButtonBackdrop = if (barBlurEnabled && upstream != null && barLayer != null) {
+                rememberLayeredBackdrop(parent = upstream, overlay = barLayer)
+            } else if (barBlurEnabled) {
+                upstream
+            } else {
+                null
+            }
+            ProvideAppBarMaterialRecorder(barLayer) {
+                AppBarSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = pageColor,
+                    scrollFraction = barScrollFraction,
+                ) {
+                    Box(Modifier.fillMaxWidth().height(pageBarHeight))
+                }
             }
             CompositionLocalProvider(LocalBackdrop provides barButtonBackdrop) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = statusBarTop)
+                        .padding(start = leadingInset, top = statusBarTop)
                         .height(barRowHeight),
                     contentAlignment = Alignment.Center,
                 ) {

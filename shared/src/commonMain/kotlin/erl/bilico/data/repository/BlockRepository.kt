@@ -163,13 +163,20 @@ class BlockRepository(
     private val _snapshot = MutableStateFlow(BlockSnapshot())
     val snapshot: StateFlow<BlockSnapshot> = _snapshot.asStateFlow()
 
+    private val _localLoaded = MutableStateFlow(false)
+    val localLoaded: StateFlow<Boolean> = _localLoaded.asStateFlow()
+
     init {
         scope.launch(ioDispatcher) {
-            val raw = context.biliDataStore.data.first()[KEY_BLOCK_CONFIG]
-            if (!raw.isNullOrBlank()) {
-                runCatching { json.decodeFromString<BlockConfig>(raw) }
-                    .getOrNull()
-                    ?.let { loaded -> _snapshot.update { it.copy(config = loaded) } }
+            try {
+                val raw = context.biliDataStore.data.first()[KEY_BLOCK_CONFIG]
+                if (!raw.isNullOrBlank()) {
+                    runCatching { json.decodeFromString<BlockConfig>(raw) }
+                        .getOrNull()
+                        ?.let { loaded -> _snapshot.update { it.copy(config = loaded) } }
+                }
+            } finally {
+                _localLoaded.value = true
             }
             session.account
                 .map { it?.mid ?: 0L }
@@ -182,6 +189,13 @@ class BlockRepository(
                     }
                 }
         }
+    }
+
+    suspend fun reloadConfigFromStore() {
+        val raw = context.biliDataStore.data.first()[KEY_BLOCK_CONFIG]
+        val loaded = raw?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { json.decodeFromString<BlockConfig>(it) }.getOrNull() }
+        _snapshot.update { it.copy(config = loaded ?: BlockConfig()) }
     }
 
     suspend fun syncServerBlacklist(): Result<Unit> = withContext(ioDispatcher) {

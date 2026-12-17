@@ -11,54 +11,88 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import erl.bilico.data.settings.CoverAspect
+import erl.bilico.data.settings.DetailPartsLayout
+import erl.bilico.data.settings.TripleLikeStyle
 import erl.bilico.data.settings.FeedPreferences
+import erl.bilico.data.settings.LandscapeSplitLayout
+import erl.bilico.data.settings.PredictiveBackBackdropStyle
+import erl.bilico.data.settings.RankingSectionStyle
 import erl.bilico.ui.accentColorSummary
 import io.github.suqi8.coui.kmp.theme.COUITheme
 
 /** 设置页「显示」分组条目，包含主题配色、信息流排版与页面返回动效。 */
-internal fun displaySettingsEntries(
+internal fun displaySettingsSections(
     darkMode: Int,
+    pureBlackMode: Boolean,
+    blurEffectsEnabled: Boolean,
     allowLandscape: Boolean,
     landscapeAutoFullscreen: Boolean,
+    landscapeSplitLayout: LandscapeSplitLayout,
     foldableMode: Boolean,
     accentColor: Int,
     accentHyperlink: Boolean,
     meIconColorMode: Int,
     coverAspect: CoverAspect,
     feedColumns: Int,
+    feedTextScale: Float,
     dynamicColumns: Int,
     feedRefreshCount: Int,
     feedRefreshOnLaunch: Boolean,
     searchHotGrid: Boolean,
     searchResultGrid: Boolean,
     homeTabsSummary: String,
+    homeTopBarShortcutsSummary: String,
+    singleRowTopBar: Boolean,
+    rankingSectionStyle: RankingSectionStyle,
+    rankingSectionArrow: Boolean,
     showVideoDislike: Boolean,
+    tripleLikeStyle: TripleLikeStyle,
+    relatedVideoCardFrame: Boolean,
+    detailShowChapters: Boolean,
+    detailChapterThumbnails: Boolean,
+    detailPartsLayout: DetailPartsLayout,
+    detailPartsDefaultExpanded: Boolean,
     returnBounce: Boolean,
     predictiveBackFollow: Boolean,
+    predictiveBackBackdropStyle: PredictiveBackBackdropStyle,
     onDarkModeChange: (Int) -> Unit,
+    onPureBlackModeChange: (Boolean) -> Unit,
+    onBlurEffectsEnabledChange: (Boolean) -> Unit,
     onOpenWideScreenSettings: () -> Unit,
     onPickAccentColor: () -> Unit,
     onAccentHyperlinkChange: (Boolean) -> Unit,
     onMeIconColorModeChange: (Int) -> Unit,
     onCoverAspectChange: (CoverAspect) -> Unit,
     onFeedColumnsChange: (Int) -> Unit,
+    onFeedTextScaleChange: (Float) -> Unit,
     onDynamicColumnsChange: (Int) -> Unit,
     onFeedRefreshCountChange: (Int) -> Unit,
     onFeedRefreshOnLaunchChange: (Boolean) -> Unit,
     onSearchHotGridChange: (Boolean) -> Unit,
     onSearchResultGridChange: (Boolean) -> Unit,
     onOpenHomeTabs: () -> Unit,
+    onOpenHomeTopBarShortcuts: () -> Unit,
+    onSingleRowTopBarChange: (Boolean) -> Unit,
+    onRankingSectionStyleChange: (RankingSectionStyle) -> Unit,
+    onRankingSectionArrowChange: (Boolean) -> Unit,
     onShowVideoDislikeChange: (Boolean) -> Unit,
+    onTripleLikeStyleChange: (TripleLikeStyle) -> Unit,
+    onRelatedVideoCardFrameChange: (Boolean) -> Unit,
+    onDetailShowChaptersChange: (Boolean) -> Unit,
+    onDetailChapterThumbnailsChange: (Boolean) -> Unit,
+    onDetailPartsLayoutChange: (DetailPartsLayout) -> Unit,
+    onDetailPartsDefaultExpandedChange: (Boolean) -> Unit,
     onReturnBounceChange: (Boolean) -> Unit,
     onPredictiveBackFollowChange: (Boolean) -> Unit,
-): List<SettingsEntry> {
+    onPredictiveBackBackdropStyleChange: (PredictiveBackBackdropStyle) -> Unit,
+): List<SettingsGroupSection> {
     val accentSummary = accentColorSummary(accentColor)
     val wideScreenSummary = buildList {
         if (allowLandscape) add("非视频页面横屏")
-        if (landscapeAutoFullscreen) add("横屏自动全屏")
+        if (landscapeAutoFullscreen) add("横屏自动全屏") else add(landscapeSplitLayout.label)
         if (foldableMode) add("折叠屏模式")
     }.joinToString(" · ").ifEmpty { "全部关闭" }
-    return listOf(
+    val appearanceEntries = listOf(
         SettingsEntry(
             id = "dark",
             title = "深色模式",
@@ -74,10 +108,40 @@ internal fun displaySettingsEntries(
             )
         },
         SettingsEntry(
+            id = "pure_black",
+            title = "纯黑模式",
+            summary = "深色模式下把页面背景换成纯黑，不使用灰色；卡片、胶囊与弹窗等其他元素保持不变",
+            keywords = "黑屏 纯黑 黑色 背景 OLED 省电 深色 夜间 pure black amoled",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = pureBlackMode,
+                onCheckedChange = onPureBlackModeChange,
+                title = "纯黑模式",
+                summary = "深色模式下把页面背景换成纯黑，不使用灰色；卡片、胶囊与弹窗等其他元素保持不变",
+                modifier = Modifier.testTag("settings_pure_black"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "blur_effects_enabled",
+            title = "高阶材质",
+            summary = "开启模糊与透明材质效果；关闭后全部使用纯色实心显示，可降低性能开销与功耗",
+            keywords = "高阶材质 材质 玻璃 毛玻璃 模糊 透明 特效 实心 性能 功耗 流畅 blur glass",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = blurEffectsEnabled,
+                onCheckedChange = onBlurEffectsEnabledChange,
+                title = "高阶材质",
+                summary = "开启模糊与透明材质效果；关闭后全部使用纯色实心显示，可降低性能开销与功耗",
+                modifier = Modifier.testTag("settings_blur_effects_enabled"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
             id = "wide_screen",
             title = "宽屏模式",
             summary = wideScreenSummary,
-            keywords = "横屏 竖屏 旋转 方向 平板 折叠屏 展开 自动全屏 分栏 列数 宽屏 landscape portrait foldable",
+            keywords = "横屏 竖屏 旋转 方向 平板 折叠屏 展开 自动全屏 分栏 列数 宽屏 双指 缩放 切换模式 单次切换 连续切换 灵敏度 状态栏 胶囊 WiFi 电量 位置 高度 宽度 landscape portrait foldable pinch zoom",
         ) { pos ->
             SettingsArrowRow(
                 title = "宽屏模式",
@@ -142,6 +206,8 @@ internal fun displaySettingsEntries(
                 onSelectedIndexChange = onMeIconColorModeChange,
             )
         },
+    )
+    val feedEntries = listOf(
         SettingsEntry(
             id = "cover_aspect",
             title = "封面比例",
@@ -190,6 +256,28 @@ internal fun displaySettingsEntries(
                 modifier = Modifier.testTag("settings_dynamic_columns"),
                 cardListPosition = pos,
                 onSelectedIndexChange = { index -> onDynamicColumnsChange(FeedPreferences.MIN_COLUMNS + index) },
+            )
+        },
+        SettingsEntry(
+            id = "feed_text_scale",
+            title = "推荐首页字体大小",
+            summary = "只调整推荐页面视频卡片的标题、UP 主和数据字体",
+            keywords = "推荐 首页 字体 大小 文字 放大 平板 iPad",
+        ) { pos ->
+            SettingsDropdownRow(
+                items = listOf("标准", "较大", "大号"),
+                selectedIndex = when {
+                    feedTextScale >= 1.25f -> 2
+                    feedTextScale >= 1.12f -> 1
+                    else -> 0
+                },
+                title = "推荐首页字体大小",
+                summary = "只调整推荐页面视频卡片的标题、UP 主和数据字体",
+                modifier = Modifier.testTag("settings_feed_text_scale"),
+                cardListPosition = pos,
+                onSelectedIndexChange = { index ->
+                    onFeedTextScaleChange(listOf(1f, 1.15f, 1.3f)[index])
+                },
             )
         },
         SettingsEntry(
@@ -261,7 +349,7 @@ internal fun displaySettingsEntries(
             id = "home_tabs",
             title = "首页分类",
             summary = homeTabsSummary,
-            keywords = "标签 排序 热门 排行 番剧 影视 直播",
+            keywords = "标签 排序 关注 热门 排行 番剧 影视 直播",
         ) { pos ->
             SettingsArrowRow(
                 title = "首页分类",
@@ -269,6 +357,162 @@ internal fun displaySettingsEntries(
                 modifier = Modifier.testTag("settings_home_tabs"),
                 cardListPosition = pos,
                 onClick = onOpenHomeTabs,
+            )
+        },
+        SettingsEntry(
+            id = "home_top_bar_shortcuts",
+            title = "首页顶栏快捷入口",
+            summary = homeTopBarShortcutsSummary,
+            keywords = "首页 顶栏 快捷 入口 图标 左侧 右侧 头像 搜索 消息 历史 收藏 稍后再看 缓存 设置",
+        ) { pos ->
+            SettingsArrowRow(
+                title = "首页顶栏快捷入口",
+                summary = homeTopBarShortcutsSummary,
+                modifier = Modifier.testTag("settings_home_top_bar_shortcuts"),
+                cardListPosition = pos,
+                onClick = onOpenHomeTopBarShortcuts,
+            )
+        },
+        SettingsEntry(
+            id = "single_row_top_bar",
+            title = "首页顶栏单行显示",
+            summary = if (singleRowTopBar) {
+                "当前为单行显示：分类标签栏嵌入顶栏空白处"
+            } else {
+                "当前为双行显示：分类标签栏独立显示在第二行"
+            },
+            keywords = "首页 推荐 顶栏 单行 双行 标签栏 分类 布局 single row topbar",
+        ) { pos ->
+            val summary = if (singleRowTopBar) {
+                "当前为单行显示：分类标签栏嵌入顶栏空白处"
+            } else {
+                "当前为双行显示：分类标签栏独立显示在第二行"
+            }
+            SettingsSwitchRow(
+                checked = singleRowTopBar,
+                onCheckedChange = onSingleRowTopBarChange,
+                title = "首页顶栏单行显示",
+                summary = summary,
+                modifier = Modifier.testTag("settings_single_row_top_bar"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "ranking_section_style",
+            title = "排行榜分区样式",
+            summary = rankingSectionStyle.label,
+            keywords = "排行榜 分区 样式 菜单 标签 展开 微博",
+        ) { pos ->
+            SettingsDropdownRow(
+                items = RANKING_SECTION_STYLE_OPTIONS,
+                selectedIndex = rankingSectionStyle.code.coerceIn(0, RANKING_SECTION_STYLE_OPTIONS.lastIndex),
+                title = "排行榜分区样式",
+                summary = rankingSectionStyle.label,
+                modifier = Modifier.testTag("settings_ranking_section_style"),
+                cardListPosition = pos,
+                onSelectedIndexChange = { index ->
+                    onRankingSectionStyleChange(RankingSectionStyle.fromCode(index))
+                },
+            )
+        },
+        SettingsEntry(
+            id = "ranking_section_arrow",
+            title = "显示排行榜箭头",
+            summary = "在顶栏「展开菜单」样式下显示切换箭头；关闭后可隐藏箭头，仍可点击标题切换分区",
+            keywords = "排行榜 分区 箭头 隐藏 显示 展开 菜单",
+            visible = rankingSectionStyle == RankingSectionStyle.MENU,
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = rankingSectionArrow,
+                onCheckedChange = onRankingSectionArrowChange,
+                title = "显示排行榜箭头",
+                summary = "在顶栏「展开菜单」样式下显示切换箭头；关闭后可隐藏箭头，仍可点击标题切换分区",
+                modifier = Modifier.testTag("settings_ranking_section_arrow"),
+                cardListPosition = pos,
+            )
+        },
+    )
+    val videoDetailEntries = listOf(
+        SettingsEntry(
+            id = "detail_show_chapters",
+            title = "显示视频分段",
+            summary = "在视频详情页操作栏下方显示视频分段",
+            keywords = "视频分段 章节 看点 详情页 显示",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = detailShowChapters,
+                onCheckedChange = onDetailShowChaptersChange,
+                title = "显示视频分段",
+                summary = "在视频详情页操作栏下方显示视频分段",
+                modifier = Modifier.testTag("settings_detail_show_chapters"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "detail_chapter_thumbnails",
+            title = "视频分段显示预览图",
+            summary = "在详情页的视频分段卡片与全部列表中显示预览图",
+            keywords = "视频分段 章节 预览图 缩略图 封面 详情页",
+            visible = detailShowChapters,
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = detailChapterThumbnails,
+                onCheckedChange = onDetailChapterThumbnailsChange,
+                title = "视频分段显示预览图",
+                summary = "在详情页的视频分段卡片与全部列表中显示预览图",
+                modifier = Modifier.testTag("settings_detail_chapter_thumbnails"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "detail_parts_layout",
+            title = "分P展开方向",
+            summary = if (detailPartsLayout == DetailPartsLayout.HORIZONTAL) {
+                "横向卡片滑动，单行展示当前与相邻分P"
+            } else {
+                "竖向列表展开，完整展示各分P标题与时长"
+            },
+            keywords = "分P 分批 选集 横向 竖向 展开 方向 排版 布局",
+        ) { pos ->
+            val summary = if (detailPartsLayout == DetailPartsLayout.HORIZONTAL) {
+                "横向卡片滑动，单行展示当前与相邻分P"
+            } else {
+                "竖向列表展开，完整展示各分P标题与时长"
+            }
+            SettingsDropdownRow(
+                items = DETAIL_PARTS_LAYOUT_OPTIONS,
+                selectedIndex = detailPartsLayout.code.coerceIn(0, DETAIL_PARTS_LAYOUT_OPTIONS.lastIndex),
+                title = "分P展开方向",
+                summary = summary,
+                modifier = Modifier.testTag("settings_detail_parts_layout"),
+                cardListPosition = pos,
+                onSelectedIndexChange = { index ->
+                    onDetailPartsLayoutChange(DetailPartsLayout.fromCode(index))
+                },
+            )
+        },
+        SettingsEntry(
+            id = "detail_parts_default_expanded",
+            title = "默认展开分P",
+            summary = if (detailPartsDefaultExpanded) {
+                "进入多P视频时直接展开分P；存在合集时同步显示合集条"
+            } else {
+                "进入多P视频时默认收起分P；有合集时整合进同一选集卡片"
+            },
+            keywords = "分P 分批 选集 默认 展开 关闭 收起 合集",
+        ) { pos ->
+            val summary = if (detailPartsDefaultExpanded) {
+                "进入多P视频时直接展开分P；存在合集时同步显示合集条"
+            } else {
+                "进入多P视频时默认收起分P；有合集时整合进同一选集卡片"
+            }
+            SettingsSwitchRow(
+                checked = detailPartsDefaultExpanded,
+                onCheckedChange = onDetailPartsDefaultExpandedChange,
+                title = "默认展开分P",
+                summary = summary,
+                modifier = Modifier.testTag("settings_detail_parts_default_expanded"),
+                cardListPosition = pos,
             )
         },
         SettingsEntry(
@@ -286,6 +530,41 @@ internal fun displaySettingsEntries(
                 cardListPosition = pos,
             )
         },
+        SettingsEntry(
+            id = "triple_like_style",
+            title = "长按三连动画",
+            summary = tripleLikeStyle.summary,
+            keywords = "点赞 一键三连 三连 动画 效果 光环 液态 飞星 礼花",
+        ) { pos ->
+            SettingsDropdownRow(
+                items = TRIPLE_LIKE_STYLE_OPTIONS,
+                selectedIndex = tripleLikeStyle.code.coerceIn(0, TRIPLE_LIKE_STYLE_OPTIONS.lastIndex),
+                title = "长按三连动画",
+                summary = tripleLikeStyle.summary,
+                modifier = Modifier.testTag("settings_triple_like_style"),
+                cardListPosition = pos,
+                onSelectedIndexChange = { index ->
+                    onTripleLikeStyleChange(TripleLikeStyle.fromCode(index))
+                },
+            )
+        },
+        SettingsEntry(
+            id = "related_video_card_frame",
+            title = "推荐视频卡片外框",
+            summary = "在视频详情页为其他推荐视频显示卡片外框",
+            keywords = "推荐 其他推荐视频 卡片 外框 边框 动画",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = relatedVideoCardFrame,
+                onCheckedChange = onRelatedVideoCardFrameChange,
+                title = "推荐视频卡片外框",
+                summary = "在视频详情页为其他推荐视频显示卡片外框",
+                modifier = Modifier.testTag("settings_related_video_card_frame"),
+                cardListPosition = pos,
+            )
+        },
+    )
+    val motionEntries = listOf(
         SettingsEntry(
             id = "return_bounce",
             title = "返回动画回弹",
@@ -316,13 +595,65 @@ internal fun displaySettingsEntries(
                 cardListPosition = pos,
             )
         },
+        SettingsEntry(
+            id = "predictive_back_backdrop_style",
+            title = "返回底层过渡",
+            summary = predictiveBackBackdropStyle.label,
+            keywords = "返回 底层 过渡 模糊 压暗 遮罩 背景 COUI 风格 无",
+        ) { pos ->
+            SettingsDropdownRow(
+                items = PREDICTIVE_BACK_BACKDROP_OPTIONS,
+                selectedIndex = predictiveBackBackdropStyle.id,
+                title = "返回底层过渡",
+                summary = predictiveBackBackdropStyle.label,
+                modifier = Modifier.testTag("settings_predictive_back_backdrop_style"),
+                cardListPosition = pos,
+                onSelectedIndexChange = { index ->
+                    onPredictiveBackBackdropStyleChange(PredictiveBackBackdropStyle.fromId(index))
+                },
+            )
+        },
+    )
+    return listOf(
+        SettingsGroupSection(
+            key = "display_appearance",
+            title = "外观与主题",
+            entries = appearanceEntries,
+            headerGroupKey = "display",
+            group = SettingsGroup.Display,
+        ),
+        SettingsGroupSection(
+            key = "display_feed",
+            title = "首页与信息流",
+            entries = feedEntries,
+            headerGroupKey = "display",
+            group = SettingsGroup.Display,
+        ),
+        SettingsGroupSection(
+            key = "display_video_detail",
+            title = "视频详情页",
+            entries = videoDetailEntries,
+            headerGroupKey = "display",
+            group = SettingsGroup.Display,
+        ),
+        SettingsGroupSection(
+            key = "display_motion",
+            title = "返回与动效",
+            entries = motionEntries,
+            headerGroupKey = "display",
+            group = SettingsGroup.Display,
+        ),
     )
 }
 
 /** 下标即存储值：0 跟随系统，1 浅色，2 深色。 */
-private val DARK_MODE_OPTIONS = listOf("跟随系统", "浅色", "深色")
+internal val DARK_MODE_OPTIONS = listOf("跟随系统", "浅色", "深色")
 /** 下标即存储值：0 默认色（ColorOS 17 彩色），1 黑白色，2 强调色。 */
 private val ME_ICON_COLOR_OPTIONS = listOf("默认色", "黑白色", "强调色")
+private val PREDICTIVE_BACK_BACKDROP_OPTIONS = PredictiveBackBackdropStyle.entries.map { it.label }
+private val RANKING_SECTION_STYLE_OPTIONS = RankingSectionStyle.entries.map { it.label }
+private val DETAIL_PARTS_LAYOUT_OPTIONS = DetailPartsLayout.entries.map { it.label }
+private val TRIPLE_LIKE_STYLE_OPTIONS = TripleLikeStyle.entries.map { it.label }
 private val COVER_ASPECT_OPTIONS = CoverAspect.entries.map { it.label }
 private val FEED_COLUMN_OPTIONS = (FeedPreferences.MIN_COLUMNS..FeedPreferences.MAX_COLUMNS).map { "${it} 列" }
 private val FEED_REFRESH_COUNT_LABELS = FeedPreferences.REFRESH_COUNT_OPTIONS.map { "${it} 个" }

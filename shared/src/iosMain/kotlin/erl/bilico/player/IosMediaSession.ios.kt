@@ -18,6 +18,7 @@ import platform.Foundation.*
 import platform.MediaPlayer.*
 import platform.UIKit.*
 import platform.darwin.*
+import kotlin.concurrent.Volatile
 
 /**
  * iOS 系统媒体会话与画中画管理器：
@@ -32,7 +33,9 @@ internal object IosMediaSession {
 
     private var installed = false
     private var sessionActive = false
+    @Volatile
     private var audioSessionActive = false
+    private val audioSessionQueue = dispatch_queue_create("erl.bilico.audio.session", null)
     private var activePlayer: BiliPlayer? = null
     private var activeLayer: AVPlayerLayer? = null
     private var detachedLayerForBg: AVPlayerLayer? = null
@@ -182,9 +185,15 @@ internal object IosMediaSession {
             sessionActive = false
             wasPlayingBeforeBackground = false
             stopRefreshTimer()
-            val center = MPNowPlayingInfoCenter.defaultCenter()
-            center.playbackState = MPNowPlayingPlaybackStateStopped
-            center.nowPlayingInfo = null
+            // 退场首帧避免同步跨进程清空 MPNowPlayingInfoCenter 阻塞主线程（真机实测约 10-15ms XPC 卡顿），
+            // 延后到退场动画落位后再清理；若期间已起播新会话则自动跳过。
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400_000_000L), dispatch_get_main_queue()) {
+                if (!sessionActive) {
+                    val center = MPNowPlayingInfoCenter.defaultCenter()
+                    center.playbackState = MPNowPlayingPlaybackStateStopped
+                    center.nowPlayingInfo = null
+                }
+            }
         }
     }
 
@@ -475,11 +484,12 @@ internal object IosMediaSession {
     }
 
     internal fun ensurePlaybackAudioSession(force: Boolean = false) {
-        runOnMain {
+        if (!force && audioSessionActive) return
+        dispatch_async(audioSessionQueue) {
             val session = AVAudioSession.sharedInstance()
             val matches = session.category == AVAudioSessionCategoryPlayback &&
                 session.mode == AVAudioSessionModeMoviePlayback
-            if (!force && audioSessionActive && matches) return@runOnMain
+            if (!force && audioSessionActive && matches) return@dispatch_async
             runCatching {
                 memScoped {
                     if (force || !matches) {

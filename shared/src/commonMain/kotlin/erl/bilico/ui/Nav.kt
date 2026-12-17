@@ -246,8 +246,9 @@ class NavState {
     fun releaseFrozenBelowOnTouch() {
         for (i in stack.lastIndex downTo 0) {
             val e = stack[i]
-            if (e.exiting && !e.minimizingToOrb && e.belowFrozen) {
+            if (e.exiting && e.belowFrozen) {
                 e.belowFrozen = false
+                e.belowFreezeReleasedByTouch = true
             }
         }
     }
@@ -260,8 +261,6 @@ class NavState {
         val targetOrb = if (shouldMinimizeOnPop(entry)) minimizeTargetOrigin(entry) else null
         val minimize = targetOrb?.bounds != null
         if (minimize) {
-            targetOrb.recording = true
-            targetOrb.refreshKey++
             entry.orbOverrideOrigin = targetOrb
             entry.minimizingToOrb = true
         } else {
@@ -270,13 +269,15 @@ class NavState {
             }
         }
         val wasPreviewing = entry.previewing
+        entry.previewing = false
+        entry.belowFreezeReleasedByTouch = false
         entry.exiting = true
         val needAlignBeforeFreeze = !minimize && entry.expand && !wasPreviewing && originNeedsBarAlignment(entry.origin)
-        if (!minimize && entry.expand && !needAlignBeforeFreeze) {
+        if (!minimize && entry.expand && !wasPreviewing && !needAlignBeforeFreeze) {
             entry.origin?.let { it.recording = true; it.refreshKey++ }
         }
-        val freezeBelowOnExit = minimize || !entry.expand
-        entry.belowFrozen = freezeBelowOnExit && !needAlignBeforeFreeze
+        val freezeBelowOnExit = true
+        entry.belowFrozen = freezeBelowOnExit && !needAlignBeforeFreeze && !entry.belowFreezeReleasedByTouch
         val scope = host
         if (scope == null) {
             entry.origin?.recording = false
@@ -316,13 +317,17 @@ class NavState {
                 else -> baseRemaining
             }
             entry.animating = true
+            val settleFrames = when {
+                erl.bilico.platform.platformUsesOffscreenExpandCompositing -> 1
+                !minimize && entry.route.isPlayback() -> 3
+                else -> 2
+            }
             if (freezeBelowOnExit && !wasPreviewing && !needAlignBeforeFreeze) {
-                // belowFrozen 已在帧 0 提前置位；仅当刚对齐完卡片才同步开启冻结并让出 1 帧完成录制。
-                entry.belowFrozen = true
-                withFrameNanos { }
+                if (!entry.belowFreezeReleasedByTouch) entry.belowFrozen = true
+                repeat(settleFrames) { withFrameNanos { } }
             } else if (freezeBelowOnExit && needAlignBeforeFreeze) {
-                entry.belowFrozen = true
-                withFrameNanos { }
+                if (!entry.belowFreezeReleasedByTouch) entry.belowFrozen = true
+                repeat(settleFrames) { withFrameNanos { } }
             } else if (!wasPreviewing) {
                 withFrameNanos { }
             }
@@ -364,6 +369,7 @@ class NavState {
                     entry.transitionJob = null
                     entry.animating = false
                     entry.belowFrozen = false
+                    entry.belowFreezeReleasedByTouch = false
                     entry.origin?.recording = false
                     entry.orbOverrideOrigin?.recording = false
                 }
@@ -381,22 +387,25 @@ class NavState {
         entry.transitionJob?.cancel()
         entry.transitionJob = null
         entry.animating = false
+        entry.belowFreezeReleasedByTouch = false
         val targetOrb = if (shouldMinimizeOnPop(entry)) minimizeTargetOrigin(entry) else null
         if (targetOrb?.bounds != null) {
-            targetOrb.recording = true
-            targetOrb.refreshKey++
             entry.orbOverrideOrigin = targetOrb
             entry.minimizingToOrb = true
             entry.belowFrozen = true
         } else if (entry.expand) {
             if (!originNeedsBarAlignment(entry.origin)) {
                 entry.origin?.let { it.recording = true; it.refreshKey++ }
+                entry.belowFrozen = true
             } else {
                 host?.launch {
                     alignCardBelowBar(entry.origin)
-                    entry.origin?.let {
-                        it.recording = true
-                        it.refreshKey++
+                    if (entry.previewing || entry.exiting) {
+                        entry.origin?.let {
+                            it.recording = true
+                            it.refreshKey++
+                        }
+                        entry.belowFrozen = true
                     }
                 }
             }
@@ -409,6 +418,7 @@ class NavState {
         entry.previewing = false
         entry.minimizingToOrb = false
         entry.belowFrozen = false
+        entry.belowFreezeReleasedByTouch = false
         entry.origin?.recording = false
         entry.orbOverrideOrigin?.recording = false
         entry.orbOverrideOrigin = null
@@ -430,6 +440,7 @@ class NavState {
         entry.minimizingToOrb = false
         entry.exiting = false
         entry.previewing = false
+        entry.belowFreezeReleasedByTouch = false
         entry.belowFrozen = true
         stack.add(entry)
         val scope = host ?: return
@@ -485,6 +496,7 @@ class NavState {
         entry.exiting = false
         entry.previewing = false
         entry.minimizingToOrb = false
+        entry.belowFreezeReleasedByTouch = false
         entry.orbOverrideOrigin = null
         entry.progress.snapTo(0f)
         entry.fade.snapTo(0f)

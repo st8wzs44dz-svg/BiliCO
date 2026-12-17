@@ -81,6 +81,7 @@ internal fun VideoDetailBar(
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
     backdrop: Backdrop? = LocalBackdrop.current,
+    tabLabels: List<String>? = null,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val scheme = COUITheme.colorScheme
@@ -89,8 +90,8 @@ internal fun VideoDetailBar(
     val fieldColors = SearchBarDefaults.searchBarColors(backgroundColor = Color.Transparent)
 
     // 「评论」后面带上评论数；数字没拿到之前维持原来的两段文案。
-    val tabs = remember(commentCount) {
-        if (commentCount > 0L) {
+    val tabs = remember(commentCount, tabLabels) {
+        tabLabels ?: if (commentCount > 0L) {
             listOf(DETAIL_TABS[0], "评论 ${Formatters.formatStat(commentCount)}")
         } else {
             DETAIL_TABS
@@ -356,11 +357,12 @@ internal fun DetailBarGlassSurface(
     content: @Composable () -> Unit,
 ) {
     val isDark = containerColor.luminance() < 0.5f
-    val blurEnabled = BlurEffectsEnabled && isBlurEnabled() && backdrop != null && !LocalTransitionFastGlass.current
+    val materialBlurOn = BlurEffectsEnabled && isBlurEnabled()
+    val blurEnabled = materialBlurOn && backdrop != null && !LocalTransitionFastGlass.current
     val density = LocalDensity.current
-    val extraHeightPx = with(density) { extraHeight.roundToPx() }
+    val extraHeightPx = if (materialBlurOn) with(density) { extraHeight.roundToPx() } else 0
     val topInsetPx = with(density) { topInset.roundToPx() }
-    val materialTopPx = if (showTopRow || fullTopBlur || topInset <= 0.dp) 0 else topInsetPx
+    val materialTopPx = if (!materialBlurOn || showTopRow || fullTopBlur || topInset <= 0.dp) 0 else topInsetPx
     val barOnlyHeight = DETAIL_BAR_HEIGHT + extraHeight
     val totalHeight = topInset + barOnlyHeight
     val isTwoRow = topInset > 0.dp
@@ -464,7 +466,13 @@ internal fun DetailBarGlassSurface(
                 Modifier
             },
         )
-        .background(gradientBrush)
+        .then(
+            if (!materialBlurOn) {
+                Modifier.background(containerColor.copy(alpha = 1f))
+            } else {
+                Modifier.background(gradientBrush)
+            },
+        )
 
     Layout(
         content = {

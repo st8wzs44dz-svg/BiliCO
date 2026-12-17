@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -32,6 +33,7 @@ import erl.bilico.player.LocalInPipMode
 import erl.bilico.player.PlaybackBridge
 import erl.bilico.ui.BiliCoRoot
 import erl.bilico.ui.BiliCoTheme
+import erl.bilico.ui.ExternalLink
 import erl.bilico.ui.isDarkTheme
 import io.github.suqi8.coui.kmp.basic.ScrollToTopHost
 import kotlin.math.abs
@@ -39,7 +41,14 @@ import kotlin.math.abs
 class MainActivity : ComponentActivity() {
 
     private var inPipMode by mutableStateOf(false)
-    private var pendingVideoLink by mutableStateOf<ExternalVideoLink?>(null)
+    private var pendingExternalLink by mutableStateOf<ExternalLink?>(null)
+    private var pendingExternalLinkId by mutableStateOf(0L)
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        AndroidPlatformBridge.onPermissionsResult(result)
+    }
 
     private val pipListener = Consumer<PictureInPictureModeChangedInfo> { info ->
         inPipMode = info.isInPictureInPictureMode
@@ -59,7 +68,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AndroidPlatformBridge.init(this)
         AndroidPlatformBridge.setCurrentActivity(this)
-        pendingVideoLink = ExternalVideoLink.fromIntent(intent)
+        AndroidPlatformBridge.registerPermissionRequester { perms ->
+            permissionLauncher.launch(perms)
+        }
+        externalLinkFromIntent(intent)?.let { link ->
+            pendingExternalLink = link
+            pendingExternalLinkId += 1L
+        }
         val container = (application as BiliCoApplication).container
         requestedOrientation = if (container.settings.allowLandscape.value) {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -86,13 +101,25 @@ class MainActivity : ComponentActivity() {
             val accentColor by container.settings.accentColor.collectAsStateWithLifecycle()
             val accentHyperlink by container.settings.accentHyperlink.collectAsStateWithLifecycle()
             val meIconColorMode by container.settings.meIconColorMode.collectAsStateWithLifecycle()
-            BiliCoTheme(darkMode, accentColor, accentHyperlink, meIconColorMode) {
+            val blurEffectsEnabled by container.settings.blurEffectsEnabled.collectAsStateWithLifecycle()
+            val pureBlackMode by container.settings.pureBlackMode.collectAsStateWithLifecycle()
+            BiliCoTheme(
+                darkMode = darkMode,
+                accentColor = accentColor,
+                accentHyperlink = accentHyperlink,
+                meIconColorMode = meIconColorMode,
+                blurEffectsEnabled = blurEffectsEnabled,
+                pureBlackMode = pureBlackMode,
+            ) {
                 val dark = isDarkTheme(darkMode)
-                DisposableEffect(dark) {
+                DisposableEffect(dark, pureBlackMode) {
                     window.setBackgroundDrawable(
                         ColorDrawable(
-                            if (dark) Color.rgb(0x30, 0x30, 0x30)
-                            else Color.rgb(0xF0, 0xF1, 0xF2),
+                            when {
+                                !dark -> Color.rgb(0xF0, 0xF1, 0xF2)
+                                pureBlackMode -> Color.BLACK
+                                else -> Color.rgb(0x30, 0x30, 0x30)
+                            },
                         ),
                     )
                     enableEdgeToEdge(
@@ -117,13 +144,14 @@ class MainActivity : ComponentActivity() {
                 }
                 CompositionLocalProvider(LocalInPipMode provides inPipMode) {
                     ScrollToTopHost {
-                        val activeLink = pendingVideoLink
+                        val activeLink = pendingExternalLink
+                        val activeLinkId = pendingExternalLinkId
                         BiliCoRoot(
                             container = container,
-                            pendingVideoTarget = activeLink?.toTargetString(),
-                            pendingVideoStartSec = activeLink?.startSec ?: 0L,
-                            onPendingVideoHandled = {
-                                if (pendingVideoLink === activeLink) pendingVideoLink = null
+                            pendingExternalLink = activeLink,
+                            pendingExternalLinkId = activeLinkId,
+                            onPendingExternalLinkHandled = {
+                                if (pendingExternalLinkId == activeLinkId) pendingExternalLink = null
                             },
                         )
                     }
@@ -135,12 +163,18 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        ExternalVideoLink.fromIntent(intent)?.let { pendingVideoLink = it }
+        externalLinkFromIntent(intent)?.let { link ->
+            pendingExternalLink = link
+            pendingExternalLinkId += 1L
+        }
     }
 
     override fun onResume() {
         super.onResume()
         AndroidPlatformBridge.setCurrentActivity(this)
+        AndroidPlatformBridge.registerPermissionRequester { perms ->
+            permissionLauncher.launch(perms)
+        }
         voteHighRefreshRate()
     }
 
@@ -183,6 +217,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         if (AndroidPlatformBridge.currentActivity() === this) {
             AndroidPlatformBridge.setCurrentActivity(null)
+            AndroidPlatformBridge.registerPermissionRequester(null)
         }
         removeOnPictureInPictureModeChangedListener(pipListener)
         runCatching { unregisterReceiver(playbackReceiver) }
@@ -193,6 +228,3 @@ class MainActivity : ComponentActivity() {
         const val HIGH_REFRESH_RATE = 120f
     }
 }
-
-private fun ExternalVideoLink.toTargetString(): String? =
-    bvid ?: aid?.let { "https://www.bilibili.com/video/av$it" }

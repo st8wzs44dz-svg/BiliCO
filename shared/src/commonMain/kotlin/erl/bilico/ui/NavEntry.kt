@@ -7,6 +7,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import kotlinx.coroutines.Job
 
 class NavEntry(
@@ -34,6 +36,9 @@ class NavEntry(
     /** 底层页面已准备好冻结为单张静态 GPU 快照时为 true。 */
     var belowFrozen by mutableStateOf(false)
 
+    /** 退场期间用户已触碰底层页面并解除冻结，禁止后续 settle 帧再次把它冻回去。 */
+    var belowFreezeReleasedByTouch by mutableStateOf(false)
+
     /** 最小化或从融合球还原期间，临时接管展开/收起锚点，不覆盖卡片原始 origin。 */
     var orbOverrideOrigin by mutableStateOf<ExpandOrigin?>(null)
     var minimizingToOrb by mutableStateOf(false)
@@ -47,6 +52,12 @@ class NavEntry(
     /** 当前正在驱动该页进退场动画的协程；打断时先取消旧任务再切状态。 */
     var transitionJob: Job? = null
 
+    /** 每个页面独立持有 ViewModelStore，避免同路由类型压栈时互相覆盖状态。 */
+    private val pageViewModelStore = ViewModelStore()
+    val viewModelStoreOwner: ViewModelStoreOwner = object : ViewModelStoreOwner {
+        override val viewModelStore: ViewModelStore get() = pageViewModelStore
+    }
+
     /**
      * 这一页从栈里彻底丢掉时执行（最小化不算，收进球的页面还在）。
      * 播放页用它释放播放器：一台准备好的播放器会占住几十 MB 的加载缓冲，不释放就得等 Activity 销毁。
@@ -57,6 +68,7 @@ class NavEntry(
         val callback = onDiscard
         onDiscard = null
         callback?.invoke()
+        pageViewModelStore.clear()
     }
 
     val activeOrigin: ExpandOrigin? get() = orbOverrideOrigin ?: origin

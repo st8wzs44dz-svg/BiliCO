@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import io.github.suqi8.coui.kmp.blur.LocalBlurEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.ColorSchemeMode
 import io.github.suqi8.coui.kmp.theme.Colors
@@ -64,6 +65,9 @@ internal enum class MeIconPalette(val light: Color, val dark: Color) {
 private val LocalAccentColor = compositionLocalOf { 0 }
 private val LocalAccentHyperlink = compositionLocalOf { false }
 private val LocalMeIconColorMode = compositionLocalOf { MeIconModeColorful }
+
+/** 深色模式下是否把页面背景换成纯黑；默认关闭，保持 COUI 的 `#303030` 页面底色。 */
+internal val LocalPureBlackMode = compositionLocalOf { false }
 
 private val DefaultHyperlinkLightColor = Color(0xFF1367B1)
 private val DefaultHyperlinkDarkColor = Color(0xFF5CA8FF)
@@ -167,6 +171,8 @@ fun BiliCoTheme(
     accentColor: Int = LocalAccentColor.current,
     accentHyperlink: Boolean = LocalAccentHyperlink.current,
     meIconColorMode: Int = LocalMeIconColorMode.current,
+    blurEffectsEnabled: Boolean = LocalBlurEffectsEnabled.current,
+    pureBlackMode: Boolean = LocalPureBlackMode.current,
     content: @Composable () -> Unit,
 ) {
     val isHueCycle = accentColor == AccentHueCycle
@@ -199,6 +205,11 @@ fun BiliCoTheme(
         LocalAccentColor provides accentColor,
         LocalAccentHyperlink provides accentHyperlink,
         LocalMeIconColorMode provides meIconColorMode,
+        LocalBlurEffectsEnabled provides blurEffectsEnabled,
+        LocalPureBlackMode provides pureBlackMode,
+        // 全局模糊开关：双行顶栏、分段胶囊与玻璃浮层都读它，
+        // 关掉时统一退化成实色，而不是各画各的渐变。
+        LocalBlurEnabled provides blurEffectsEnabled,
     ) {
         COUITheme(controller = controller, content = content)
     }
@@ -233,9 +244,13 @@ internal fun meEntryIconColor(palette: MeIconPalette): Color {
     }
 }
 
-/** 卡片内部嵌块（投票框、分P/合集内嵌行）通用底色：暗色用半透明白提亮一级，亮色用浅灰与白卡拉出层次。 */
+/** 卡片内部嵌块（投票框、分P/合集内嵌行）通用底色：高阶材质开启时暗色用半透明提亮，关闭后统一用实心纯色。 */
 @Composable
 internal fun nestedBlockColor(): Color {
     val scheme = COUITheme.colorScheme
-    return if (scheme.background.luminance() < 0.5f) scheme.surfaceContainer else scheme.background
+    return if (scheme.background.luminance() < 0.5f) {
+        if (BlurEffectsEnabled) scheme.surfaceContainer else Color(0xFF3A3A3A)
+    } else {
+        scheme.background
+    }
 }

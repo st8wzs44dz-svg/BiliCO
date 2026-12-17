@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -27,6 +28,7 @@ import erl.bilico.data.repository.CdnOption
 import erl.bilico.data.session.StoredSession
 import erl.bilico.data.settings.DanmakuSettings
 import erl.bilico.data.settings.HomeTabsLayout
+import erl.bilico.data.settings.HomeTopBarShortcutsLayout
 import erl.bilico.data.settings.PlayerTopBarLayout
 import erl.bilico.di.AppContainer
 import erl.bilico.feature.me.AccountSwitchDialog
@@ -171,7 +173,9 @@ internal fun SettingsDialogsHost(
     topBarLayoutFullscreen: PlayerTopBarLayout,
     topBarLayoutPortrait: PlayerTopBarLayout,
     homeTabsLayout: HomeTabsLayout,
+    homeTopBarShortcuts: HomeTopBarShortcutsLayout,
     sponsorCategories: Set<String>,
+    sponsorServerUrl: String,
     account: Account?,
     sessions: List<StoredSession>,
     pickAccentColor: Boolean,
@@ -179,7 +183,9 @@ internal fun SettingsDialogsHost(
     showDanmakuSettings: Boolean,
     showTopBarSettings: Boolean,
     showHomeTabsSettings: Boolean,
+    showHomeTopBarShortcuts: Boolean,
     showSponsorCategories: Boolean,
+    showSponsorServerDialog: Boolean,
     switchAccounts: Boolean,
     confirmLogout: Boolean,
     onDismissAccentColor: () -> Unit,
@@ -187,10 +193,14 @@ internal fun SettingsDialogsHost(
     onDismissDanmaku: () -> Unit,
     onDismissTopBar: () -> Unit,
     onDismissHomeTabs: () -> Unit,
+    onDismissHomeTopBarShortcuts: () -> Unit,
     onDismissSponsorCategories: () -> Unit,
+    onDismissSponsorServerDialog: () -> Unit,
     onDismissSwitchAccounts: () -> Unit,
     onDismissLogout: () -> Unit,
 ) {
+    val appLoginAvailable by container.session.appLoginAvailable.collectAsStateWithLifecycle()
+    val singleRowTopBar by container.settings.feed.singleRowTopBar.collectAsStateWithLifecycle()
     if (pickAccentColor) {
         AccentColorPickerDialog(
             darkMode = darkMode,
@@ -245,6 +255,16 @@ internal fun SettingsDialogsHost(
         )
     }
 
+    if (showHomeTopBarShortcuts) {
+        HomeTopBarShortcutsDialog(
+            layout = homeTopBarShortcuts,
+            initialSingleRow = singleRowTopBar,
+            onUpdateLayout = container.settings.feed::setHomeTopBarShortcuts,
+            onReset = container.settings.feed::resetHomeTopBarShortcuts,
+            onDismiss = onDismissHomeTopBarShortcuts,
+        )
+    }
+
     if (showSponsorCategories) {
         SponsorCategoriesDialog(
             enabledIds = sponsorCategories,
@@ -253,10 +273,20 @@ internal fun SettingsDialogsHost(
         )
     }
 
+    if (showSponsorServerDialog) {
+        SponsorServerDialog(
+            currentUrl = sponsorServerUrl,
+            repository = container.sponsorBlock,
+            onSave = container.settings::setSponsorServerUrl,
+            onDismiss = onDismissSponsorServerDialog,
+        )
+    }
+
     if (switchAccounts) {
         AccountSwitchDialog(
             sessions = sessions,
             activeMid = account?.mid,
+            activeAppLoginAvailable = appLoginAvailable,
             onDismiss = onDismissSwitchAccounts,
             onSwitch = { mid ->
                 onDismissSwitchAccounts()

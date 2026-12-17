@@ -6,7 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -25,23 +25,21 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
-import erl.bilico.ui.components.SECONDARY_ALPHA
-import erl.bilico.ui.components.VectorLayer
-import erl.bilico.ui.components.dualToneVector
-import erl.bilico.ui.components.roundedRectPath
 import erl.bilico.ui.components.unifiedStrokeIcon
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.dualtone.Dislike as DualToneDislike
+import io.github.suqi8.coui.kmp.icon.dualtone.Like as DualToneLike
+import io.github.suqi8.coui.kmp.icon.line.Dislike as LineDislike
+import io.github.suqi8.coui.kmp.icon.line.Like as LineLike
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -140,6 +138,7 @@ internal fun BiliLevelBadge(level: Int, modifier: Modifier = Modifier) {
         5 -> Color(0xFFFF6C00)
         else -> Color(0xFFEC4D44)
     }
+    val levelPath = remember { Path() }
     Canvas(modifier.size(width = 24.dp, height = 12.dp)) {
         val r = 2.dp.toPx()
         drawRoundRect(color = bgColor, cornerRadius = CornerRadius(r, r))
@@ -155,25 +154,23 @@ internal fun BiliLevelBadge(level: Int, modifier: Modifier = Modifier) {
 
         val lx0 = startX
         val lx1 = lx0 + glyphW * 0.92f
-        val lPath = Path().apply {
-            moveTo(lx0, top)
-            lineTo(lx0, bottom)
-            lineTo(lx1, bottom)
-        }
-        drawPath(lPath, Color.White, style = stroke)
+        levelPath.reset()
+        levelPath.moveTo(lx0, top)
+        levelPath.lineTo(lx0, bottom)
+        levelPath.lineTo(lx1, bottom)
+        drawPath(levelPath, Color.White, style = stroke)
 
         val vx0 = startX + glyphW + gap
         val vxMid = vx0 + glyphW * 0.5f
         val vx1 = vx0 + glyphW
         val vShoulder = top + (bottom - top) * 0.52f
-        val vPath = Path().apply {
-            moveTo(vx0, top)
-            lineTo(vx0, vShoulder)
-            lineTo(vxMid, bottom)
-            lineTo(vx1, vShoulder)
-            lineTo(vx1, top)
-        }
-        drawPath(vPath, Color.White, style = stroke)
+        levelPath.reset()
+        levelPath.moveTo(vx0, top)
+        levelPath.lineTo(vx0, vShoulder)
+        levelPath.lineTo(vxMid, bottom)
+        levelPath.lineTo(vx1, vShoulder)
+        levelPath.lineTo(vx1, top)
+        drawPath(levelPath, Color.White, style = stroke)
 
         drawBlockGlyph(
             ch = ('0' + safeLevel),
@@ -184,6 +181,7 @@ internal fun BiliLevelBadge(level: Int, modifier: Modifier = Modifier) {
             midY = midY,
             color = Color.White,
             stroke = stroke,
+            path = levelPath,
         )
     }
 }
@@ -282,6 +280,7 @@ internal fun PixelSerialText(
         sum.coerceAtLeast(1.dp)
     }
 
+    val glyphPath = remember { Path() }
     Canvas(Modifier.size(width = totalWidth, height = glyphHeight)) {
         val strokeW = (size.height * 0.19f).coerceAtLeast(1.5f)
         val stroke = Stroke(width = strokeW, cap = StrokeCap.Square, join = StrokeJoin.Miter)
@@ -312,6 +311,7 @@ internal fun PixelSerialText(
                     midY = midY,
                     color = color,
                     stroke = stroke,
+                    path = glyphPath,
                 )
                 cursorX += glyphWidth.toPx() + sp
             }
@@ -328,10 +328,12 @@ private fun DrawScope.drawBlockGlyph(
     midY: Float,
     color: Color,
     stroke: Stroke,
+    path: Path,
 ) {
     val right = left + width
     val bottom = top + height
-    val p = Path()
+    path.reset()
+    val p = path
     when (ch) {
         '0', 'O' -> {
             p.moveTo(left, top); p.lineTo(right, top)
@@ -410,77 +412,32 @@ internal fun parseCommentColor(hex: String): Color? {
 }
 
 internal val ReplyCurveIcon: ImageVector by lazy {
-    commentVector(
+    unifiedStrokeIcon(
         name = "ReplyCurve",
-        path = "M10,9V5l-7,7 7,7v-4.1c5,0 8.5,1.6 11,5.1 -1,-5 -4,-10 -11,-11z",
-    )
-}
-
-internal val LikeOutlineIcon: ImageVector by lazy {
-    unifiedStrokeIcon(
-        name = "LikeOutline",
         paths = listOf(
-            "M7.4,10.3V19.9H4.8C3.75,19.9 3.1,19.25 3.1,18.2V12C3.1,10.95 3.75,10.3 4.8,10.3H7.4Z",
-            "M7.4,10.3L10.95,4.35C11.45,3.5 12.55,3.25 13.4,3.75C14.15,4.18 14.5,5.05 14.25,5.88" +
-                "L13.35,9.1H18.1C19.75,9.1 20.9,10.28 20.72,11.92L20.02,17.65" +
-                "C19.82,19.05 18.65,19.9 17.15,19.9H7.4",
+            "M9.2,4.8L4.4,9.6L9.2,14.4",
+            "M4.4,9.6H13.4C16.82,9.6 19.6,12.38 19.6,15.8V18.8",
         ),
     )
 }
 
-internal val LikeFilledIcon: ImageVector by lazy {
-    dualToneVector(
-        name = "LikeFilled",
-        layers = listOf(
-            VectorLayer(path = roundedRectPath(2.2f, 9.8f, 4.5f, 11.0f, 1.7f), alpha = SECONDARY_ALPHA),
-            VectorLayer(
-                path = "M8.3,10.1L11.55,3.85C12.05,2.9 13.25,2.62 14.15,3.18" +
-                    "C14.95,3.68 15.32,4.65 15.02,5.55L13.92,8.95H18.45" +
-                    "C20.42,8.95 21.85,10.42 21.58,12.38L20.82,17.95" +
-                    "C20.56,19.68 19.15,20.8 17.4,20.8H10.2C8.95,20.8 8.3,20.15 8.3,18.9V10.1Z",
-            ),
-        ),
-    )
-}
+internal val LikeOutlineIcon: ImageVector
+    get() = COUIIcons.Line.LineLike
 
-internal val DislikeOutlineIcon: ImageVector by lazy {
-    unifiedStrokeIcon(
-        name = "DislikeOutline",
-        paths = listOf(
-            "M16.6,13.7V4.1H19.2C20.25,4.1 20.9,4.75 20.9,5.8V12C20.9,13.05 20.25,13.7 19.2,13.7H16.6Z",
-            "M16.6,13.7L13.05,19.65C12.55,20.5 11.45,20.75 10.6,20.25C9.85,19.82 9.5,18.95 9.75,18.12" +
-                "L10.65,14.9H5.9C4.25,14.9 3.1,13.72 3.28,12.08L3.98,6.35" +
-                "C4.18,4.95 5.35,4.1 6.85,4.1H16.6",
-        ),
-    )
-}
+internal val LikeFilledIcon: ImageVector
+    get() = COUIIcons.DualTone.DualToneLike
 
-internal val DislikeFilledIcon: ImageVector by lazy {
-    dualToneVector(
-        name = "DislikeFilled",
-        layers = listOf(
-            VectorLayer(path = roundedRectPath(17.3f, 3.2f, 4.5f, 11.0f, 1.7f), alpha = SECONDARY_ALPHA),
-            VectorLayer(
-                path = "M15.7,13.9L12.45,20.15C11.95,21.1 10.75,21.38 9.85,20.82" +
-                    "C9.05,20.32 8.68,19.35 8.98,18.45L10.08,15.05H5.55" +
-                    "C3.58,15.05 2.15,13.58 2.42,11.62L3.18,6.05" +
-                    "C3.44,4.32 4.85,3.2 6.6,3.2H13.8C15.05,3.2 15.7,3.85 15.7,5.1V13.9Z",
-            ),
-        ),
-    )
-}
+internal val DislikeOutlineIcon: ImageVector
+    get() = COUIIcons.Line.LineDislike
 
-private fun commentVector(name: String, path: String): ImageVector =
-    ImageVector.Builder(
-        name = name,
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).addPath(
-        pathData = addPathNodes(path),
-        fill = SolidColor(Color.Black),
-    ).build()
+internal val DislikeFilledIcon: ImageVector
+    get() = COUIIcons.DualTone.DualToneDislike
+
+private val UserNameAutoSize = TextAutoSize.StepBased(
+    minFontSize = 10.sp,
+    maxFontSize = 13.5.sp,
+    stepSize = 0.25.sp,
+)
 
 /**
  * 评论区单行昵称 + 等级/UP 徽章：
@@ -494,76 +451,38 @@ internal fun UserNameWithBadges(
     nameColor: Color,
     onClick: () -> Unit,
 ) {
-    val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer()
     val baseStyle = COUITheme.textStyles.body2.copy(
         fontSize = 13.5.sp,
         lineHeight = 18.sp,
         fontWeight = FontWeight.Medium,
     )
-    val badgesWidthPx = with(density) {
-        ((if (isUp) 38.dp else 0.dp) + (if (level > 0) 28.dp else 0.dp)).roundToPx()
-    }
-
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val maxTextWidthPx = (constraints.maxWidth - badgesWidthPx - 2).coerceAtLeast(0)
-        val fittedFontSp = remember(userName, baseStyle, maxTextWidthPx) {
-            if (maxTextWidthPx <= 0 || userName.isEmpty()) {
-                13.5f
-            } else {
-                val fitsAt = { sizeSp: Float ->
-                    !textMeasurer.measure(
-                        text = userName,
-                        style = baseStyle.copy(fontSize = sizeSp.sp),
-                        overflow = TextOverflow.Clip,
-                        softWrap = false,
-                        maxLines = 1,
-                        constraints = Constraints(maxWidth = maxTextWidthPx),
-                    ).hasVisualOverflow
-                }
-                val maxSp = 13.5f
-                val minSp = 10.0f
-                when {
-                    fitsAt(maxSp) -> maxSp
-                    !fitsAt(minSp) -> minSp
-                    else -> {
-                        var lo = minSp
-                        var hi = maxSp
-                        repeat(7) {
-                            val mid = (lo + hi) * 0.5f
-                            if (fitsAt(mid)) lo = mid else hi = mid
-                        }
-                        lo
-                    }
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.clickable(
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
             ),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = userName,
-                modifier = Modifier.weight(1f, fill = false),
-                style = baseStyle.copy(fontSize = fittedFontSp.sp),
-                color = nameColor,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (isUp) {
-                Spacer(Modifier.width(4.dp))
-                BiliUpBadge()
-            }
-            if (level > 0) {
-                Spacer(Modifier.width(4.dp))
-                BiliLevelBadge(level = level)
-            }
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = userName,
+            modifier = Modifier.weight(1f, fill = false),
+            style = baseStyle,
+            autoSize = UserNameAutoSize,
+            color = nameColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (isUp) {
+            Spacer(Modifier.width(4.dp))
+            BiliUpBadge()
+        }
+        if (level > 0) {
+            Spacer(Modifier.width(4.dp))
+            BiliLevelBadge(level = level)
         }
     }
 }

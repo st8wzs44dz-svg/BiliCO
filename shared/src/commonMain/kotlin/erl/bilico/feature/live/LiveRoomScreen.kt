@@ -28,6 +28,7 @@ import erl.bilico.data.model.DanmakuItem
 import erl.bilico.data.model.DanmakuType
 import erl.bilico.data.model.EmoteImage
 import erl.bilico.data.model.LiveCandidate
+import erl.bilico.data.settings.GestureStepSettings
 import erl.bilico.di.AppContainer
 import erl.bilico.feature.video.DanmakuActionCallbacks
 import erl.bilico.feature.video.DanmakuOverlay
@@ -42,6 +43,7 @@ import erl.bilico.feature.video.VideoMessageToast
 import erl.bilico.feature.video.VideoPlayer
 import erl.bilico.feature.video.copyDanmakuToClipboard
 import erl.bilico.feature.video.describePlaybackError
+import erl.bilico.feature.video.rememberPlaybackUnhealthy
 import erl.bilico.feature.video.rememberPlayerFullscreenController
 import erl.bilico.feature.video.rememberStableNavBarBottomDp
 import erl.bilico.platform.KeyValueStore
@@ -103,6 +105,7 @@ fun LiveRoomScreen(
     val gestureHaptic by container.settings.gestureHaptic.collectAsStateWithLifecycle()
     val autoRotateMode by container.settings.autoRotateMode.collectAsStateWithLifecycle()
     val gestureVolBright by container.settings.gestureVolumeBrightness.collectAsStateWithLifecycle()
+    val gestureStep by container.settings.gestureStep.collectAsStateWithLifecycle()
     val fullscreenGestureHint by container.settings.fullscreenGestureHint.collectAsStateWithLifecycle()
     val inPipMode = LocalInPipMode.current
 
@@ -141,6 +144,10 @@ fun LiveRoomScreen(
     var errorEvent by remember { mutableStateOf<String?>(null) }
     var candidateIndex by remember { mutableIntStateOf(0) }
     var refetched by remember { mutableIntStateOf(0) }
+
+    val lineSwitchHintEnabled by container.settings.lineSwitchHint.collectAsStateWithLifecycle()
+    var lineSwitchGeneration by remember(roomId) { mutableIntStateOf(0) }
+    var lastAutoSwitchAt by remember(roomId) { mutableLongStateOf(0L) }
 
     val overlayItems = remember { mutableStateListOf<DanmakuItem>() }
     var consumedDanmakuSeq by remember { mutableLongStateOf(0L) }
@@ -274,6 +281,31 @@ fun LiveRoomScreen(
             return@LaunchedEffect
         }
         playerError = describePlaybackError(error)
+    }
+
+    val playbackUnhealthy = rememberPlaybackUnhealthy(
+        player = player,
+        enabled = lineSwitchHintEnabled,
+        active = state.detail?.isLive == true &&
+            !state.isPlaybackLoading &&
+            state.playbackError == null &&
+            playerError == null,
+        resetKey = listOf(roomId, state.playbackGeneration, lineSwitchGeneration),
+    )
+    LaunchedEffect(playbackUnhealthy) {
+        if (!playbackUnhealthy) return@LaunchedEffect
+        val candidates = state.playback?.candidates.orEmpty()
+        if (candidates.size <= 1) return@LaunchedEffect
+        val now = uptimeMillis()
+        if (now - lastAutoSwitchAt < LIVE_AUTO_SWITCH_COOLDOWN_MS) return@LaunchedEffect
+        val nextIndex = (candidateIndex + 1) % candidates.size
+        val next = candidates[nextIndex]
+        lastAutoSwitchAt = now
+        candidateIndex = nextIndex
+        viewModel.updateActiveSelection(next.selection)
+        prepareCandidate(next)
+        lineSwitchGeneration++
+        liveMessage = "线路卡顿，已自动切换线路"
     }
 
     LaunchedEffect(blockSnapshot) {
@@ -422,6 +454,7 @@ fun LiveRoomScreen(
                 hapticEnabled = gestureHaptic,
                 volumeBrightnessEnabled = gestureVolBright,
                 fullscreenHintEnabled = fullscreenGestureHint,
+                stepSettings = gestureStep,
                 qualities = state.playback?.qualities.orEmpty(),
                 activeQuality = state.activeQuality,
                 onSelectQuality = viewModel::selectQuality,
@@ -441,6 +474,8 @@ fun LiveRoomScreen(
                     liveMessage = "正在重连直播间与弹幕"
                 },
                 audioOnly = state.onlyAudio,
+                coverUrl = state.detail?.cover.orEmpty(),
+                coverKey = roomId,
                 onToggleAudioOnly = {
                     viewModel.toggleOnlyAudio()
                     liveMessage = if (!state.onlyAudio) "已开启黑听（仅播放音频）" else "已恢复视频画面"
@@ -595,3 +630,4 @@ fun LiveRoomScreen(
 }
 
 private const val MAX_OVERLAY_DANMAKU = 600
+private const val LIVE_AUTO_SWITCH_COOLDOWN_MS = 20_000L

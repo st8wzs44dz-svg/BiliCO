@@ -7,6 +7,8 @@ data class FeedDislikeReason(
     val name: String,
     val toast: String = "",
     val isFeedback: Boolean = false,
+    /** 「频道」类理由对应的分区/频道 id，提交时作为 `tag_id`。 */
+    val tagId: Long? = null,
 )
 
 @kotlinx.serialization.Serializable
@@ -30,10 +32,13 @@ data class FeedVideo(
     val appParam: Long = 0L,
     val cardGoto: String = "av",
     val fromAppFeed: Boolean = false,
+    /** App 端推荐卡片的二级分区 id，提交「频道」类不想看理由时作为 `rid`。 */
+    val tid: Int = 0,
     /** 推荐流下发的商业推广（小火箭）内容。 */
     val isPromoted: Boolean = false,
     val dislikeReasons: List<FeedDislikeReason> = emptyList(),
     val dislikeFeedbacks: List<FeedDislikeReason> = emptyList(),
+    val aspect: Float = 0f,
 )
 
 data class VideoPart(
@@ -50,6 +55,7 @@ data class VideoEpisode(
     val cid: Long,
     val title: String,
     val durationSec: Long,
+    val aspect: Float = 0f,
 )
 
 data class VideoCollection(
@@ -269,6 +275,9 @@ data class DynamicVideoCard(
     val cover: String,
     val durationText: String,
     val aid: Long = 0L,
+    val playText: String = "",
+    val danmakuText: String = "",
+    val aspect: Float = 0f,
 )
 
 /** 开播动态的直播间预览：封面、主播 uid、高能观众数与分区名。 */
@@ -410,6 +419,7 @@ data class HistoryItem(
     val viewAtSec: Long,
     val progressSec: Int = 0,
     val durationSec: Int = 0,
+    val aspect: Float = 0f,
 )
 
 /** 历史记录条目按需补的播放量 / 弹幕数（接口列表本身不带）。 */
@@ -495,6 +505,7 @@ data class SearchVideo(
     val durationText: String,
     val pubdateText: String,
     val aid: Long = 0L,
+    val aspect: Float = 0f,
 )
 
 data class SearchUser(
@@ -612,6 +623,7 @@ data class LibraryVideo(
     val aid: Long = 0,
     val favType: Int = 2,
     val playCount: Long = 0L,
+    val aspect: Float = 0f,
 )
 
 data class FavoriteFolder(

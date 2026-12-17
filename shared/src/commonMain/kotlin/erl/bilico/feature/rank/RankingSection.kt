@@ -28,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import erl.bilico.data.settings.RankingSectionStyle
+import erl.bilico.data.util.Formatters
 import erl.bilico.platform.LocalScreenConfig
 import erl.bilico.platform.adaptiveGridColumns
 import erl.bilico.platform.quantizeCoverWidthPx
@@ -42,7 +44,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import erl.bilico.di.AppContainer
 import erl.bilico.feature.feed.FeedCard
 import erl.bilico.feature.feed.FeedColumns
-import erl.bilico.feature.feed.FeedSegmentRowHeight
 import erl.bilico.feature.feed.rememberWatchLaterAction
 import erl.bilico.ui.LocalTopBarBounds
 import erl.bilico.ui.TitleRowHeight
@@ -50,9 +51,10 @@ import erl.bilico.ui.NavState
 import erl.bilico.ui.asRowScrollState
 import erl.bilico.ui.attachToRow
 import erl.bilico.ui.Route
+import erl.bilico.ui.components.BiliFullPagePullToRefresh
+import erl.bilico.ui.components.DoubleTapRefreshEffect
 import erl.bilico.ui.components.EmptyState
 import erl.bilico.ui.components.ErrorState
-import erl.bilico.ui.components.FullPageRefreshHoldMillis
 import erl.bilico.ui.components.FullPageRefreshTexts
 import erl.bilico.ui.components.LoadingState
 import erl.bilico.ui.components.navBottomPadding
@@ -60,16 +62,14 @@ import erl.bilico.ui.expandOrigin
 import erl.bilico.ui.pageContainerColor
 import erl.bilico.ui.rememberExpandOrigin
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
-import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlinx.coroutines.flow.distinctUntilChanged
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
-import kotlinx.coroutines.launch
 
-/** 排行榜分段：分区 chips + 整榜列表，接口一次返回全部。 */
+/** 排行榜分段：分区选择（横滑标签或展开菜单）+ 整榜列表，接口一次返回全部。 */
 @Composable
 fun RankingSection(
     container: AppContainer,
@@ -79,10 +79,27 @@ fun RankingSection(
     active: Boolean,
     onCollapse: (Float) -> Unit,
     refreshTick: Int,
+    selectedSection: Int = 0,
+    onSelectSection: ((Int) -> Unit)? = null,
+    sectionStyle: RankingSectionStyle = RankingSectionStyle.CHIPS,
+    pullTopInset: Dp = topInset,
 ) {
     BindScrollToTop(listState, enabled = active)
-    val viewModel: RankingViewModel = viewModel { RankingViewModel(container.ranking) }
+    val viewModel: RankingViewModel = viewModel {
+        RankingViewModel(
+            repository = container.ranking,
+            initialSection = if (onSelectSection != null) selectedSection else 0,
+        )
+    }
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val effectiveSection = if (onSelectSection != null) selectedSection else state.section
+    LaunchedEffect(effectiveSection) {
+        viewModel.select(effectiveSection)
+    }
+    val selectSection: (Int) -> Unit = { idx ->
+        onSelectSection?.invoke(idx)
+        viewModel.select(idx)
+    }
     val blocks by container.blocks.snapshot.collectAsStateWithLifecycle()
     val visibleItems = remember(state.items, blocks) {
         state.items.filter { blocks.shouldShowFeedVideo(it) }
@@ -126,31 +143,43 @@ fun RankingSection(
             .collect(onCollapse)
     }
 
-    // 双击当前分段：直接停在被下拉位置刷新，回顶对齐该位置，刷新完再回顶。
-    // 切走底栏会把这一页拆掉。进来时先记住当时的计数，回来重组不会把上次那次再刷一遍。
-    val refreshBaseline = remember { mutableIntStateOf(refreshTick) }
-    LaunchedEffect(refreshTick) {
-        if (refreshTick == refreshBaseline.intValue || !active) return@LaunchedEffect
-        pullState.snapToRefreshing { viewModel.refresh() }
-        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+    DoubleTapRefreshEffect(
+        refreshTick = refreshTick,
+        active = active,
+        pullState = pullState,
+        isRefreshing = { viewModel.state.value.isRefreshing },
+        isAtTop = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
+        scrollNearTopAndAnimate = {
             if (listState.firstVisibleItemIndex > 6) {
                 listState.scrollToItem(6)
             }
             listState.animateScrollToItem(0)
-        }
-    }
+        },
+        onStartRefresh = { minSpin, postBarrier, barrier ->
+            viewModel.refresh(
+                minimumSpinMillis = minSpin,
+                minAfterBarrierMillis = postBarrier,
+                waitBeforeCommit = barrier,
+            )
+        },
+    )
 
     val rowScrollState = remember(listState) { listState.asRowScrollState() }
     val topBar = LocalTopBarBounds.current
-    FullPagePullToRefresh(
+    BiliFullPagePullToRefresh(
         isRefreshing = state.isRefreshing,
-        onRefresh = { scope.launch { viewModel.refresh() } },
+        onRefreshWithBarrier = { minSpin, postBarrier, barrier ->
+            viewModel.refresh(
+                minimumSpinMillis = minSpin,
+                minAfterBarrierMillis = postBarrier,
+                waitBeforeCommit = barrier,
+            )
+        },
         modifier = Modifier.fillMaxSize(),
         state = pullState,
-        contentPadding = PaddingValues(top = topInset + FeedSegmentRowHeight),
+        contentPadding = PaddingValues(top = pullTopInset),
         colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
         refreshTexts = FullPageRefreshTexts,
-        completeHoldDurationMillis = FullPageRefreshHoldMillis,
     ) {
         LazyVerticalGrid(
             state = listState,
@@ -158,18 +187,20 @@ fun RankingSection(
             modifier = Modifier.fillMaxSize().scrollEndHaptic(),
             contentPadding = PaddingValues(
                 start = 12.dp + safePadding.calculateLeftPadding(layoutDirection),
-                top = topInset + FeedSegmentRowHeight,
+                top = topInset,
                 end = 12.dp + safePadding.calculateRightPadding(layoutDirection),
                 bottom = 66.dp + navBottomPadding(),
             ),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item(key = "sections", span = { GridItemSpan(maxLineSpan) }) {
-                RankingTabs(
-                    selected = state.section,
-                    onSelect = viewModel::select,
-                )
+            if (sectionStyle == RankingSectionStyle.CHIPS) {
+                item(key = "sections", span = { GridItemSpan(maxLineSpan) }) {
+                    RankingTabs(
+                        selected = effectiveSection,
+                        onSelect = selectSection,
+                    )
+                }
             }
 
             if (state.items.isEmpty()) {
@@ -200,7 +231,16 @@ fun RankingSection(
                     coverWidthPx = coverWidthPx,
                     coverHeightPx = coverHeightPx,
                     modifier = Modifier.expandOrigin(origin),
-                    onOpen = { nav.push(Route.Video(video.bvid), origin) },
+                    onOpen = {
+                        nav.push(
+                            Route.Video(
+                                bvid = video.bvid,
+                                cover = Formatters.sizedImageUrl(video.cover, coverWidthPx, coverHeightPx),
+                                initialAspect = video.aspect,
+                            ),
+                            origin,
+                        )
+                    },
                     onWatchLater = rememberWatchLaterAction(container, video),
                 )
             }

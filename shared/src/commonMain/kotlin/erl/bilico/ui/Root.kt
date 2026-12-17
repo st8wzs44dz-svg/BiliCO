@@ -73,6 +73,12 @@ import erl.bilico.platform.showToast
 import erl.bilico.platform.useEdgeSwipeBackOverlay
 import erl.bilico.player.LocalInPipMode
 import erl.bilico.player.PlaybackBridge
+import erl.bilico.player.buildConfiguredBiliPlayer
+import erl.bilico.player.platformSupportsMediaPrewarm
+import erl.bilico.player.prewarmMediaSubsystem
+import erl.bilico.player.prewarmPlaybackPlayer
+import erl.bilico.player.releaseStandbyPlaybackPlayers
+import erl.bilico.platform.ioDispatcher
 import erl.bilico.ui.components.LocalOpenBvid
 import erl.bilico.ui.components.LocalOpenTopic
 import erl.bilico.ui.components.LocalOpenUrl
@@ -90,6 +96,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okio.Path.Companion.toPath
 
 private val BareBvid = Regex("BV[0-9A-Za-z]{10}")
@@ -146,6 +153,66 @@ private fun openVideoTarget(
     }
 }
 
+private fun openExternalLink(
+    link: ExternalLink,
+    nav: NavState,
+    container: AppContainer,
+    context: PlatformContext,
+    scope: CoroutineScope,
+) {
+    val top = nav.stack.lastOrNull { !it.exiting }?.route
+    when (link) {
+        is ExternalLink.Video -> {
+            val target = link.bvid ?: link.aid?.let { "https://www.bilibili.com/video/av$it" } ?: return
+            openVideoTarget(target, nav, container, context, scope, startSec = link.startSec)
+        }
+        is ExternalLink.Article -> {
+            if ((top as? Route.Article)?.cvId != link.cvId) {
+                nav.push(Route.Article(cvId = link.cvId))
+            }
+        }
+        is ExternalLink.Opus -> {
+            if ((top as? Route.Opus)?.dynamicId != link.dynamicId) {
+                nav.push(Route.Opus(dynamicId = link.dynamicId))
+            }
+        }
+        is ExternalLink.Pgc -> {
+            val cur = top as? Route.Pgc
+            if (cur == null || cur.seasonId != link.seasonId || cur.epId != link.epId) {
+                nav.push(Route.Pgc(seasonId = link.seasonId, epId = link.epId, startSec = link.startSec))
+            }
+        }
+        is ExternalLink.LiveRoom -> {
+            if ((top as? Route.LiveRoom)?.roomId != link.roomId) {
+                nav.push(Route.LiveRoom(roomId = link.roomId))
+            }
+        }
+        is ExternalLink.Space -> {
+            if ((top as? Route.Space)?.mid != link.mid) {
+                nav.push(Route.Space(mid = link.mid))
+            }
+        }
+        is ExternalLink.Search -> {
+            nav.push(Route.Search(query = link.query))
+        }
+        is ExternalLink.ShortLink -> {
+            scope.launch {
+                val landed = container.video.resolveRedirectUrl(link.url)
+                val resolved = landed?.let(::parseExternalLink)
+                if (resolved != null && resolved !is ExternalLink.ShortLink) {
+                    openExternalLink(resolved, nav, container, context, scope)
+                } else {
+                    nav.push(Route.WebPage(landed ?: link.url))
+                }
+            }
+        }
+        is ExternalLink.WebPage -> {
+            nav.push(Route.WebPage(link.url))
+        }
+        ExternalLink.Home -> Unit
+    }
+}
+
 @OptIn(ExperimentalCoilApi::class)
 @Composable
 fun BiliCoRoot(
@@ -154,6 +221,9 @@ fun BiliCoRoot(
     pendingVideoTarget: String? = null,
     pendingVideoStartSec: Long = 0L,
     onPendingVideoHandled: () -> Unit = {},
+    pendingExternalLink: ExternalLink? = null,
+    pendingExternalLinkId: Long = 0L,
+    onPendingExternalLinkHandled: () -> Unit = {},
 ) {
     setSingletonImageLoaderFactory { platformContext ->
         ImageLoader.Builder(platformContext)
@@ -185,6 +255,11 @@ fun BiliCoRoot(
         val target = pendingVideoTarget?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         openVideoTarget(target, nav, container, context, scope, startSec = pendingVideoStartSec)
         onPendingVideoHandled()
+    }
+    LaunchedEffect(pendingExternalLink, pendingExternalLinkId) {
+        val link = pendingExternalLink ?: return@LaunchedEffect
+        openExternalLink(link, nav, container, context, scope)
+        onPendingExternalLinkHandled()
     }
     val inAppBackgroundPlay by container.settings.inAppBackgroundPlay.collectAsStateWithLifecycle()
     val autoPip by container.settings.autoPip.collectAsStateWithLifecycle()
@@ -350,17 +425,32 @@ fun BiliCoRoot(
             }
 
             val gpuWarmup = rememberLayerPipelineWarmup(nav)
+            LaunchedEffect(container) {
+                // C10: 启动时立即在后台预读通知缓存，避免用户早早点进消息页时才开始读盘。
+                erl.bilico.feature.message.MessageCache.preloadAsync(container.appContext)
+                delay(500L)
+                if (platformSupportsMediaPrewarm) {
+                    withContext(ioDispatcher) { prewarmMediaSubsystem(context) }
+                    if (nav.stack.size == 1) {
+                        prewarmPlaybackPlayer("video") { buildConfiguredBiliPlayer(context) }
+                    }
+                }
+            }
+            DisposableEffect(Unit) {
+                onDispose { releaseStandbyPlaybackPlayers() }
+            }
             val cornerPx = with(density) { screenCorner.toPx() }
             val warmupExitLayer = rememberGraphicsLayer()
             val topEntry = nav.stack.lastOrNull { !it.exiting }
             val topRoute = topEntry?.route
             val inPipMode = LocalInPipMode.current
             val activePlayback = topRoute?.isPlayback() == true
+            val anyPlaybackExiting = nav.stack.any { it.exiting && it.route.isPlayback() }
             // 折叠屏模式：外屏（最大宽度较窄）强制竖屏，展开后才允许非视频页面横屏。
             val nonVideoLandscapeAllowed = allowLandscape &&
                 (!foldableMode || screenConfig.maxScreenWidthDp >= WideScreenMinWidthDp)
-            LaunchedEffect(activePlayback, nonVideoLandscapeAllowed, inPipMode) {
-                if (!activePlayback && !inPipMode) {
+            LaunchedEffect(activePlayback, anyPlaybackExiting, nonVideoLandscapeAllowed, inPipMode) {
+                if (!activePlayback && !anyPlaybackExiting && !inPipMode) {
                     setScreenOrientation(
                         context,
                         if (nonVideoLandscapeAllowed) PlatformOrientation.Unspecified else PlatformOrientation.Portrait,
@@ -497,7 +587,7 @@ fun BiliCoRoot(
 
                 PlayerWindowBrightnessEffect(active = activePlayback && !inPipMode)
                 SyncPictureInPictureParams(
-                    activePlayback = activePlayback,
+                    activePlayback = activePlayback || anyPlaybackExiting,
                     isPlaying = PlaybackBridge.currentIsPlaying,
                     autoPip = autoPip,
                 )

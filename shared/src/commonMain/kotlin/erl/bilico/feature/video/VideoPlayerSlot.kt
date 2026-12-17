@@ -6,18 +6,22 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import erl.bilico.data.model.VideoEpisode
+import erl.bilico.data.settings.GestureStepSettings
+import erl.bilico.data.settings.PlayerLoadingStyle
 import erl.bilico.di.AppContainer
 import erl.bilico.platform.LocalPlatformContext
 import erl.bilico.player.BiliPlayer
 import erl.bilico.ui.BlurEffectsEnabled
 import erl.bilico.ui.NavState
 import erl.bilico.ui.Route
+import erl.bilico.ui.components.PlayerCoverBackdrop
 import erl.bilico.ui.layerBackdropIf
 import io.github.suqi8.coui.kmp.blur.Backdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
@@ -68,6 +72,7 @@ internal fun BoxScope.VideoPlayerSlot(
     onEnterPip: (() -> Unit)?,
     autoNextController: AutoNextRecommendController? = null,
     showAutoNextInPlayer: Boolean = true,
+    coverUrl: String = "",
 ) {
     val context = LocalPlatformContext.current
     val scope = rememberCoroutineScope()
@@ -90,12 +95,15 @@ internal fun BoxScope.VideoPlayerSlot(
     val adjustableLongPressSpeed by container.settings.adjustableLongPressSpeed.collectAsStateWithLifecycle()
     val swipeDownLockLongPressSpeed by container.settings.swipeDownLockLongPressSpeed.collectAsStateWithLifecycle()
     val gestureVolBright by container.settings.gestureVolumeBrightness.collectAsStateWithLifecycle()
+    val gestureStep by container.settings.gestureStep.collectAsStateWithLifecycle()
+    val superResolution by container.settings.superResolution.collectAsStateWithLifecycle()
     val fullscreenGestureHint by container.settings.fullscreenGestureHint.collectAsStateWithLifecycle()
     val playerConicLight by container.settings.playerConicLight.collectAsStateWithLifecycle()
     val sponsorBlockEnabled by container.settings.sponsorBlockEnabled.collectAsStateWithLifecycle()
     val sponsorSkipMode by container.settings.sponsorSkipMode.collectAsStateWithLifecycle()
     val sponsorCategories by container.settings.sponsorCategories.collectAsStateWithLifecycle()
     val playbackEndMode by container.settings.playbackEndMode.collectAsStateWithLifecycle()
+    val cdnOption by container.settings.cdnOption.collectAsStateWithLifecycle()
     val topBarLayoutFullscreen by container.settings.playerTopBar.fullscreen.collectAsStateWithLifecycle()
     val topBarLayoutPortrait by container.settings.playerTopBar.portrait.collectAsStateWithLifecycle()
 
@@ -111,6 +119,10 @@ internal fun BoxScope.VideoPlayerSlot(
         bvid = if (state.offlineMode) "" else bvid,
         cid = state.selectedCid,
     )
+
+    LaunchedEffect(player, superResolution.activeMode) {
+        player.setSuperResolutionMode(superResolution.activeMode.id)
+    }
 
     VideoPlayer(
         player = player,
@@ -136,6 +148,7 @@ internal fun BoxScope.VideoPlayerSlot(
         hapticEnabled = gestureHaptic,
         volumeBrightnessEnabled = gestureVolBright,
         fullscreenHintEnabled = fullscreenGestureHint,
+        stepSettings = gestureStep,
         conicLightEnabled = playerConicLight,
         qualities = state.source?.qualities.orEmpty(),
         activeQuality = state.activeQuality,
@@ -168,6 +181,8 @@ internal fun BoxScope.VideoPlayerSlot(
         onShare = { shareVideo(context, state.detail?.title.orEmpty(), bvid) },
         onCast = onCast,
         onDownload = onDownload,
+        activeCdnId = cdnOption,
+        onSelectCdn = if (state.offlineMode) null else { cdnId -> viewModel.selectCdn(cdnId, player.currentPosition) },
         onReportVideo = onReportVideo,
         longPressSpeed = longPressSpeed,
         longPressSpeedMode = resolveLongPressSpeedMode(
@@ -201,19 +216,16 @@ internal fun BoxScope.VideoPlayerSlot(
             }
         },
         autoNextOverlay = { bottomPad, endPad ->
-            if (showAutoNextInPlayer && autoNextController != null) {
+            if (autoNextController != null) {
                 AutoNextRecommendOverlay(
-                    video = autoNextController.target,
+                    target = autoNextController.target,
+                    visible = showAutoNextInPlayer,
                     remainingSeconds = autoNextController.remainingSeconds,
                     totalSeconds = autoNextController.totalSeconds,
                     fullscreen = fullscreen,
                     bottomPad = bottomPad,
                     endPad = endPad,
-                    onPlayNow = {
-                        autoNextController.consumeTarget()?.let { next ->
-                            nav.replaceTop(Route.Video(next.bvid, 0L))
-                        }
-                    },
+                    onPlayNow = autoNextController::playNow,
                     onDismiss = autoNextController::cancel,
                 )
             }
@@ -259,6 +271,8 @@ internal fun BoxScope.VideoPlayerSlot(
             onShowLoginHint = viewModel::showLoginHint,
         ),
         seekPreview = seekPreview,
+        coverUrl = coverUrl.ifBlank { state.detail?.cover.orEmpty() },
+        coverKey = bvid,
     )
 
     if (fullscreen) {
@@ -289,8 +303,16 @@ internal fun BoxScope.VideoPlayerSlot(
 }
 
 @Composable
-internal fun EmptyVideoPlayerSlot(modifier: Modifier = Modifier.fillMaxSize()) {
-    Box(modifier.background(Color.Black))
+internal fun EmptyVideoPlayerSlot(
+    coverUrl: String = "",
+    loadingStyle: PlayerLoadingStyle = PlayerLoadingStyle.ACCENT_RING,
+    modifier: Modifier = Modifier.fillMaxSize(),
+) {
+    if (loadingStyle == PlayerLoadingStyle.COVER_DISSOLVE && coverUrl.isNotBlank()) {
+        PlayerCoverBackdrop(coverUrl = coverUrl, modifier = modifier)
+    } else {
+        Box(modifier.background(Color.Black))
+    }
 }
 
 @Composable

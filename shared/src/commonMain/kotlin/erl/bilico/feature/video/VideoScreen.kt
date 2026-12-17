@@ -1,41 +1,58 @@
 package erl.bilico.feature.video
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import erl.bilico.data.model.FavoriteFolder
 import erl.bilico.data.model.SponsorCategory
 import erl.bilico.data.model.VideoEpisode
 import erl.bilico.data.model.isHdr
+import erl.bilico.data.settings.LandscapeSplitLayout
+import erl.bilico.data.util.VideoAspectCache
 import erl.bilico.di.AppContainer
 import erl.bilico.feature.comment.ReplyThreadController
+import erl.bilico.feature.feed.shareVideo
 import erl.bilico.platform.LocalPlatformContext
-import erl.bilico.platform.LocalScreenConfig
 import erl.bilico.platform.PlatformBackHandler
 import erl.bilico.platform.canEnterPip
 import erl.bilico.platform.enterPipNow
+import erl.bilico.platform.uptimeMillis
 import erl.bilico.player.LocalInPipMode
 import erl.bilico.player.PlaybackBridge
 import erl.bilico.player.PlayerStates
 import erl.bilico.player.buildConfiguredBiliPlayer
 import erl.bilico.player.hasPlayIntent
-import erl.bilico.player.releasePlaybackPlayer
+import erl.bilico.player.parkPlaybackPlayer
 import erl.bilico.player.rememberPlaybackPlayer
 import erl.bilico.ui.LocalNavEntry
 import erl.bilico.ui.LocalRouteIsTop
@@ -43,10 +60,15 @@ import erl.bilico.ui.LocalRouteMinimized
 import erl.bilico.ui.LocalRouteTransition
 import erl.bilico.ui.NavState
 import erl.bilico.ui.Route
+import erl.bilico.ui.isPlayback
+import erl.bilico.ui.components.LocalCommentSeek
 import erl.bilico.ui.components.SPONSOR_BADGE_CONFIRMED
 import erl.bilico.ui.components.SPONSOR_BADGE_TEXT
 import erl.bilico.ui.pageContainerColor
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Playlist
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -63,28 +85,85 @@ fun VideoScreen(
     commentMatchText: String = "",
     offline: Boolean = false,
     promoted: Boolean = false,
+    cover: String = "",
+    initialAspect: Float = 0f,
 ) {
-    val viewModel: VideoViewModel = viewModel(key = "video") {
+    val routeTransition = LocalRouteTransition.current
+    val isMinimized = LocalRouteMinimized.current
+    var stageReady by remember {
+        mutableStateOf(
+            routeTransition == null ||
+                (!routeTransition.exiting() && routeTransition.progress() >= 0.999f),
+        )
+    }
+    var playerReady by remember { mutableStateOf(stageReady) }
+    var blurSettled by remember { mutableStateOf(stageReady) }
+    var adjacentReady by remember { mutableStateOf(false) }
+    if (routeTransition != null && !stageReady) {
+        LaunchedEffect(routeTransition) {
+            snapshotFlow { !routeTransition.exiting() && routeTransition.progress() >= 0.999f }
+                .first { it }
+            stageReady = true
+        }
+    }
+    LaunchedEffect(stageReady) {
+        if (stageReady) {
+            if (!playerReady) {
+                repeat(2) { withFrameNanos { } }
+                playerReady = true
+            }
+            if (!blurSettled) {
+                repeat(2) { withFrameNanos { } }
+                blurSettled = true
+            }
+        } else {
+            playerReady = false
+            blurSettled = false
+            adjacentReady = false
+        }
+    }
+    LaunchedEffect(blurSettled, routeTransition) {
+        if (!blurSettled) {
+            adjacentReady = false
+            return@LaunchedEffect
+        }
+        delay(1200L)
+        if (routeTransition == null || (!routeTransition.exiting() && routeTransition.progress() >= 0.999f)) {
+            adjacentReady = true
+        }
+    }
+    val blurActive by remember(routeTransition) {
+        derivedStateOf {
+            blurSettled &&
+                (routeTransition == null || routeTransition.progress() >= 0.999f || routeTransition.exiting())
+        }
+    }
+
+    val playbackEntry = LocalNavEntry.current
+    val routeViewModelOwner = playbackEntry?.viewModelStoreOwner ?: checkNotNull(LocalViewModelStoreOwner.current)
+    val viewModel: VideoViewModel = viewModel(
+        key = "video",
+        viewModelStoreOwner = routeViewModelOwner,
+    ) {
         VideoViewModel(
             container.video, container.downloads, container.heartbeat,
             container.interactions, container.session, container.settings,
             bvid, startPositionMs, initialCid, offline,
         )
     }
-    val currentState by viewModel.state.collectAsStateWithLifecycle()
-    val splitNav = remember { SplitVideoHistoryController(mutableStateListOf()) }
-    var cachedUiState by remember(bvid) {
-        mutableStateOf(splitNav.restoredState?.takeIf { it.detail?.bvid == bvid })
+    val stateFlow = remember(viewModel, stageReady, isMinimized) {
+        if (stageReady || isMinimized) viewModel.state else MutableStateFlow(viewModel.state.value)
     }
+    val currentState by stateFlow.collectAsStateWithLifecycle()
+    var cachedUiState by remember(bvid) { mutableStateOf<VideoUiState?>(null) }
     var savedPositionMs by remember(bvid) { mutableLongStateOf(startPositionMs) }
-    if (viewModel.currentBvid == bvid && currentState.detail != null) {
+    if ((stageReady || isMinimized) && viewModel.currentBvid == bvid && currentState.detail != null) {
         SideEffect {
             cachedUiState = currentState.copy(
                 source = null,
                 isPlaybackLoading = false,
                 playbackError = null,
             )
-            if (splitNav.restoredState != null) splitNav.restoredState = null
         }
     }
     val liveState = if (viewModel.currentBvid == bvid) currentState
@@ -97,8 +176,12 @@ fun VideoScreen(
     val speedLocked by container.settings.speedLocked.collectAsStateWithLifecycle()
     val lockedSpeed by container.settings.lockedSpeed.collectAsStateWithLifecycle()
     val showVideoDislike by container.settings.showVideoDislike.collectAsStateWithLifecycle()
+    val detailChapterThumbnails by container.settings.detailChapterThumbnails.collectAsStateWithLifecycle()
     val sponsorBadgeEnabled by container.settings.sponsorBadgeEnabled.collectAsStateWithLifecycle()
     val promotionBadgeEnabled by container.settings.promotionBadgeEnabled.collectAsStateWithLifecycle()
+    val landscapeSplitLayout by container.settings.landscapeSplitLayout.collectAsStateWithLifecycle()
+    val portraitVideoSplitLayout by container.settings.portraitVideoSplitLayout.collectAsStateWithLifecycle()
+    val playerLoadingStyle by container.settings.playerLoadingStyle.collectAsStateWithLifecycle()
     val inPipMode = LocalInPipMode.current
 
     val scope = rememberCoroutineScope()
@@ -107,57 +190,42 @@ fun VideoScreen(
     val sponsorController = remember { SponsorBlockController(container.sponsorBlock, scope) }
     val clock = remember { VideoPlaybackClock() }
 
-    val routeTransition = LocalRouteTransition.current
-    var stageReady by remember {
-        mutableStateOf(
-            routeTransition == null ||
-                (!routeTransition.exiting() && routeTransition.progress() >= 0.999f),
-        )
-    }
-    if (!stageReady && routeTransition != null) {
-        LaunchedEffect(routeTransition) {
-            snapshotFlow { !routeTransition.exiting() && routeTransition.progress() >= 0.999f }
-                .first { it }
-            stageReady = true
-        }
-    }
-    val blurActive by remember(routeTransition) {
-        derivedStateOf {
-            routeTransition == null ||
-                (!routeTransition.exiting() && routeTransition.progress() >= 0.999f)
-        }
-    }
     val state = rememberEnterState(bvid, liveState, stageReady)
+    val resolvedCoverUrl = cover.ifBlank { state.detail?.cover.orEmpty() }
 
     val context = LocalPlatformContext.current
     val isTop = LocalRouteIsTop.current
-    val isMinimized = LocalRouteMinimized.current
-    val playbackEntry = LocalNavEntry.current
+    val otherVideoExiting = playbackEntry != null && nav.stack.any {
+        it !== playbackEntry && it.route.isPlayback() && it.exiting
+    }
     val staysInOrb = isMinimized || playbackEntry?.minimizingToOrb == true
     val isActiveRoute = isTop || staysInOrb
-    val player = if (stageReady || isMinimized) rememberPlaybackPlayer("video") { buildConfiguredBiliPlayer(context) } else null
+    val player = if (playerReady || isMinimized) rememberPlaybackPlayer("video") { buildConfiguredBiliPlayer(context) } else null
     DisposableEffect(playbackEntry) {
         playbackEntry?.onDiscard = {
             val hasOtherVideo = nav.stack.any { it !== playbackEntry && it.route is Route.Video } ||
                 (nav.minimizedEntry != null && nav.minimizedEntry !== playbackEntry && nav.minimizedEntry?.route is Route.Video)
             if (!hasOtherVideo) {
-                releasePlaybackPlayer("video")
+                parkPlaybackPlayer("video")
             }
         }
         onDispose { }
     }
-    LaunchedEffect(isTop, bvid, startPositionMs, initialCid, offline) {
-        if (!isTop) return@LaunchedEffect
+    if (isTop && !otherVideoExiting && player != null) {
+        PlaybackBridge.suppressStaleFrameForRoute(player, bvid)
+    }
+    LaunchedEffect(isTop, otherVideoExiting, player, bvid) {
+        if (!isTop || otherVideoExiting || player == null) return@LaunchedEffect
+        PlaybackBridge.resetPlayerIfSwitchingRoute(player, bvid)
+    }
+    LaunchedEffect(isTop, stageReady, isMinimized, otherVideoExiting, bvid, startPositionMs, initialCid, offline) {
+        if (!isTop || (!stageReady && !isMinimized) || otherVideoExiting) return@LaunchedEffect
         if (nav.minimizedEntry?.route is Route.Video) {
             nav.dismissMinimized(pausePlayback = false)
         }
         val cached = cachedUiState
         if (viewModel.currentBvid != bvid) {
-            player?.let {
-                PlaybackBridge.consumeRouteSwitchMute(it)
-                it.stop()
-                it.clearMediaItems()
-            }
+            player?.let { PlaybackBridge.resetPlayerIfSwitchingRoute(it, bvid) }
             PlaybackBridge.activeMediaId = ""
             viewModel.switchTo(
                 bvid = bvid,
@@ -171,10 +239,14 @@ fun VideoScreen(
         }
     }
 
+    val knownInitialAspect = remember(bvid, initialAspect) {
+        VideoAspectCache.resolve(bvid, initialAspect)
+    }
     var playerVideoAspect by remember(bvid, state.selectedCid) { mutableFloatStateOf(0f) }
     val effectiveVideoAspect = playerVideoAspect.takeIf { it > 0f }
         ?: state.detail?.aspectFor(state.selectedCid)?.takeIf { it > 0f }
         ?: state.source?.aspect?.takeIf { it > 0f }
+        ?: knownInitialAspect.takeIf { it > 0f }
         ?: 0f
     var screenLocked by remember { mutableStateOf(false) }
     val fsController = rememberPlayerFullscreenController(
@@ -190,11 +262,17 @@ fun VideoScreen(
         if (screenLocked && !locked && fullscreen && !inPipMode && deviceSide == 0) applyFullscreen(true)
         screenLocked = locked
     }
+    val hasCommentTarget = commentRootId > 0L || commentTargetId > 0L || commentMatchText.isNotBlank()
     val detailPager = rememberPagerState(
-        initialPage = if (commentRootId > 0L || commentTargetId > 0L || commentMatchText.isNotBlank()) 1 else 0,
+        initialPage = if (hasCommentTarget) 1 else 0,
         pageCount = { DETAIL_PAGES.size },
     )
+    val landscapeTabsPager = rememberPagerState(
+        initialPage = if (hasCommentTarget) 1 else 0,
+        pageCount = { 2 },
+    )
     val infoListState = rememberLazyListState()
+    val recommendListState = rememberLazyListState()
     val commentListState = rememberLazyListState()
     val replyThread = remember(bvid) { ReplyThreadController() }
     val replyListState = rememberLazyListState()
@@ -242,31 +320,153 @@ fun VideoScreen(
     LaunchedEffect(isTop, staysInOrb) {
         if (!isTop) {
             val position = player?.currentPosition?.coerceAtLeast(0L) ?: clock.positionMs
-            if (position > 0L) savedPositionMs = position
-            if (!staysInOrb) isPlaying = false
-            isBuffering = false
-            longPressSpeed.onActiveChange(false)
+            if (position > 0L) {
+                savedPositionMs = position
+                viewModel.preserveResumePosition(position)
+            }
+            if (!staysInOrb) {
+                if (player?.isPlaying == true) player.pause()
+                if (playbackEntry?.exiting != true) {
+                    isPlaying = false
+                }
+            }
+            if (playbackEntry?.exiting != true) {
+                isBuffering = false
+                longPressSpeed.onActiveChange(false)
+            }
         }
     }
 
     val playbackAttempts = remember(player) { player?.let { PlaybackAttempts(it) { effectiveSpeed } } }
     val (autoNextController, promptAutoNext) = rememberAutoNextRecommendController(
-        bvid, isTop, inPipMode, container, nav,
+        bvid = bvid,
+        selectedCid = state.selectedCid,
+        isTop = isTop,
+        inPipMode = inPipMode,
+        container = container,
+        onExecuteTarget = { target ->
+            when (target) {
+                is AutoNextTarget.Recommend -> nav.replaceTop(
+                    Route.Video(
+                        target.video.bvid,
+                        0L,
+                        cover = target.video.cover,
+                        initialAspect = VideoAspectCache.resolve(target.video.bvid, target.video.aspect),
+                    ),
+                )
+                is AutoNextTarget.Part -> {
+                    if (viewModel.currentBvid == target.bvid) {
+                        viewModel.playPartByCid(target.cid)
+                    } else {
+                        nav.replaceTop(
+                            Route.Video(
+                                target.bvid,
+                                0L,
+                                target.cid,
+                                initialAspect = VideoAspectCache.resolve(target.bvid),
+                            ),
+                        )
+                    }
+                }
+                is AutoNextTarget.Episode -> {
+                    val detail = state.detail
+                    val resolvedBvid = detail?.bvid?.ifBlank { bvid } ?: bvid
+                    val currentCid = state.selectedCid.takeIf { it > 0L } ?: detail?.cid ?: 0L
+                    if (target.episode.bvid == resolvedBvid) {
+                        val targetCid = target.episode.cid.takeIf { it > 0L }
+                            ?: detail?.pages?.firstOrNull()?.cid
+                            ?: 0L
+                        if (targetCid > 0L && targetCid != currentCid) {
+                            viewModel.playPartByCid(targetCid)
+                        }
+                    } else {
+                        nav.replaceTop(
+                            Route.Video(
+                                target.episode.bvid,
+                                0L,
+                                target.episode.cid,
+                                initialAspect = VideoAspectCache.resolve(target.episode.bvid, target.episode.aspect),
+                            ),
+                        )
+                    }
+                }
+                is AutoNextTarget.Queue -> {
+                    val queueIndex = nav.playQueue.items.indexOfFirst { it.video.bvid == target.queued.video.bvid }
+                    val next = if (queueIndex >= 0) nav.playQueue.jumpTo(queueIndex) else nav.playQueue.next()
+                    val resolved = next ?: target.queued
+                    nav.replaceTop(
+                        Route.Video(
+                            bvid = resolved.video.bvid,
+                            startSec = resolved.startSec,
+                            cover = resolved.video.cover,
+                            initialAspect = VideoAspectCache.resolve(resolved.video.bvid, resolved.video.aspect),
+                        ),
+                    )
+                }
+            }
+        },
     )
+
+    val lineSwitchHintEnabled by container.settings.lineSwitchHint.collectAsStateWithLifecycle()
+    var lineSwitchVisible by remember(bvid, state.selectedCid) { mutableStateOf(false) }
+    var lineSwitchGeneration by remember(bvid, state.selectedCid) { mutableIntStateOf(0) }
+    var lineSwitchCooldownUntil by remember(bvid, state.selectedCid) { mutableLongStateOf(0L) }
+    val playbackUnhealthy = rememberPlaybackUnhealthy(
+        player = player,
+        enabled = lineSwitchHintEnabled,
+        active = isTop && !inPipMode && !state.isPlaybackLoading && playerError == null,
+        resetKey = listOf(bvid, state.selectedCid, state.source?.videoUrl, lineSwitchGeneration),
+    )
+    LaunchedEffect(playbackUnhealthy, lineSwitchCooldownUntil) {
+        if (!playbackUnhealthy || lineSwitchVisible) return@LaunchedEffect
+        val waitMs = lineSwitchCooldownUntil - uptimeMillis()
+        if (waitMs > 0L) delay(waitMs)
+        lineSwitchVisible = true
+    }
+    LaunchedEffect(lineSwitchVisible) {
+        if (!lineSwitchVisible) return@LaunchedEffect
+        delay(LINE_SWITCH_PROMPT_TIMEOUT_MS)
+        if (lineSwitchVisible) {
+            lineSwitchVisible = false
+            lineSwitchCooldownUntil = uptimeMillis() + LINE_SWITCH_COOLDOWN_MS
+            lineSwitchGeneration++
+        }
+    }
+    val switchPlaybackLine: () -> Unit = {
+        lineSwitchVisible = false
+        lineSwitchGeneration++
+        val position = player?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        if (playbackAttempts?.next() == true) {
+            viewModel.showMessage("已切换播放线路")
+        } else {
+            viewModel.switchPlaybackCdn(position)
+            viewModel.showMessage("正在切换播放线路")
+        }
+    }
+    val dismissLineSwitch: () -> Unit = {
+        lineSwitchVisible = false
+        lineSwitchCooldownUntil = uptimeMillis() + LINE_SWITCH_COOLDOWN_MS
+        lineSwitchGeneration++
+    }
 
     if (player != null) {
         VideoPlaybackEffects(
-            player = player, bvid = bvid, isTop = isTop, isActiveRoute = isActiveRoute,
+            player = player, bvid = bvid, isTop = isTop && !otherVideoExiting, isActiveRoute = isActiveRoute,
             isPlaying = isPlaying, state = state, viewModel = viewModel,
             container = container, nav = nav, clock = clock,
             attempts = playbackAttempts, effectiveSpeed = effectiveSpeed,
             danmakuController = danmakuController, sponsorController = sponsorController,
-            onPlayingChanged = { isPlaying = it }, onBufferingChanged = { isBuffering = it },
-            onPlayIntentChanged = { playIntent = it },
+            onPlayingChanged = { if (playbackEntry?.exiting != true) isPlaying = it },
+            onBufferingChanged = { if (playbackEntry?.exiting != true) isBuffering = it },
+            onPlayIntentChanged = { if (playbackEntry?.exiting != true) playIntent = it },
             onError = { error ->
                 if (playbackAttempts?.next() != true) playerError = describePlaybackError(error)
             },
-            onClearError = { playerError = null }, onVideoAspectChanged = { playerVideoAspect = it },
+            onClearError = { playerError = null },
+            onVideoAspectChanged = {
+                playerVideoAspect = it
+                VideoAspectCache.record(bvid, it)
+            },
             onPromptAutoNextRecommend = promptAutoNext, onCancelAutoNext = autoNextController::cancel,
         )
     }
@@ -300,7 +500,9 @@ fun VideoScreen(
         subtitleController.clear()
         if (player != null) sponsorController.clear(player)
         detailPager.scrollToPage(0)
+        landscapeTabsPager.scrollToPage(0)
         infoListState.scrollToItem(0)
+        recommendListState.scrollToItem(0)
         commentListState.scrollToItem(0)
         replyThread.close()
     }
@@ -370,21 +572,17 @@ fun VideoScreen(
     val renderReportVideo = rememberReportVideoDialog(
         visible = reportVideoVisible, aid = detailAid, bvid = bvid, title = state.detail?.title.orEmpty(),
     ) { reportVideoVisible = false }
-    val windowLandscape = LocalScreenConfig.current.isLandscape
-    val allowLandscape by container.settings.allowLandscape.collectAsStateWithLifecycle()
-    val openVideoRoute: (Route.Video) -> Unit = { nextRoute ->
-        splitNav.pushOrOpen(
-            windowLandscape && allowLandscape, nav, bvid, state.selectedCid,
-            player?.currentPosition?.coerceAtLeast(0L) ?: clock.positionMs,
-            offline, promoted, cachedUiState,
-            { posSec -> autoNextController.cancel(); viewModel.flushHeartbeat(posSec, container.scope) },
-            nextRoute,
-        )
-    }
-    PlatformBackHandler(enabled = !fullscreen && splitNav.entries.isNotEmpty()) {
-        splitNav.popToPrevious(nav, player?.currentPosition?.coerceAtLeast(0L) ?: clock.positionMs) { posSec ->
-            autoNextController.cancel(); viewModel.flushHeartbeat(posSec, container.scope)
+    fun openVideoRoute(nextRoute: Route.Video, origin: erl.bilico.ui.ExpandOrigin? = null) {
+        autoNextController.cancel()
+        val posSec = (player?.currentPosition?.coerceAtLeast(0L) ?: clock.positionMs) / 1000L
+        viewModel.flushHeartbeat(posSec, container.scope)
+        val resolvedAspect = VideoAspectCache.resolve(nextRoute.bvid, nextRoute.initialAspect)
+        val resolvedRoute = if (resolvedAspect > 0f && nextRoute.initialAspect <= 0f) {
+            nextRoute.copy(initialAspect = resolvedAspect)
+        } else {
+            nextRoute
         }
+        nav.push(resolvedRoute, origin)
     }
     val selectPart: (Int) -> Unit = { index ->
         autoNextController.cancel()
@@ -398,6 +596,46 @@ fun VideoScreen(
         else if (fullscreen) nav.replaceTop(Route.Video(episode.bvid, 0L, episode.cid))
         else openVideoRoute(Route.Video(episode.bvid, 0L, episode.cid))
     }
+
+    val openFavorite: () -> Unit = {
+        if (!container.session.isLoggedIn()) {
+            viewModel.showLoginHint()
+        } else {
+            scope.launch {
+                container.favorites.folders(container.session.mid(), state.detail?.aid)
+                    .onSuccess { favoriteFolders = it }
+                    .onFailure { viewModel.showMessage(it.message ?: "收藏夹加载失败") }
+            }
+        }
+    }
+    val onShareVideo: () -> Unit = { shareVideo(context, state.detail?.title.orEmpty(), bvid) }
+    val onSeekCommentMs: (Long) -> Unit = { ms ->
+        player?.let { clock.seekTo(it, ms) }
+        if (player?.isPlaying == false) player.play()
+    }
+    val onSelectChapter: (erl.bilico.data.model.VideoChapter) -> Unit = { chapter ->
+        player?.let { p -> clock.seekTo(p, chapter.fromMs) }
+        if (player?.isPlaying == false) player.play()
+    }
+    val onOpenUser: (Long) -> Unit = { if (it > 0L) nav.push(Route.Space(it)) }
+    val onOpenRelatedVideo: (String, String, erl.bilico.ui.ExpandOrigin?) -> Unit = { targetBvid, coverUrl, origin ->
+        openVideoRoute(Route.Video(targetBvid, cover = coverUrl), origin)
+    }
+    val onTagClick: (String) -> Unit = { tag ->
+        val keyword = tag.trim()
+        if (keyword.isNotEmpty()) nav.push(Route.Search(keyword))
+    }
+    val sponsorLabel = when {
+        !sponsorBadgeEnabled -> null
+        sponsorController.fullSponsorMark -> SPONSOR_BADGE_CONFIRMED
+        sponsorController.segments.any { it.category == SponsorCategory.Sponsor } ->
+            SPONSOR_BADGE_TEXT
+        else -> null
+    }
+    val promotedBadge = promotionBadgeEnabled && promoted
+
+    val isPortraitVideo = effectiveVideoAspect > 0f && effectiveVideoAspect < 1f
+    val activeSplitLayout = if (isPortraitVideo) portraitVideoSplitLayout else landscapeSplitLayout
 
     VideoFullscreenStage(
         fullscreen = fullscreen,
@@ -422,7 +660,10 @@ fun VideoScreen(
         },
         playerContent = {
             if (player == null) {
-                EmptyVideoPlayerSlot()
+                EmptyVideoPlayerSlot(
+                    coverUrl = resolvedCoverUrl,
+                    loadingStyle = playerLoadingStyle,
+                )
             } else {
                 VideoPlayerSlot(
                     player = player,
@@ -464,10 +705,136 @@ fun VideoScreen(
                     onEnterPip = if (canEnterPip(context)) { { enterPipNow(context) } } else null,
                     autoNextController = autoNextController,
                     showAutoNextInPlayer = fullscreen || playbackEntry?.collapsedBarVisible != true,
+                    coverUrl = resolvedCoverUrl,
+                )
+            }
+            if (fullscreen && lineSwitchVisible && !inPipMode) {
+                PlaybackLineSwitchPrompt(
+                    fullscreen = true,
+                    bottomPad = 104.dp,
+                    endPad = 24.dp,
+                    onSwitch = switchPlaybackLine,
+                    onDismiss = dismissLineSwitch,
                 )
             }
         },
+        splitBelowContent = if (activeSplitLayout == LandscapeSplitLayout.LEFT_PLAYER_RIGHT_DETAIL) {
+            null
+        } else {
+            {
+                val navBarBottom = rememberStableNavBarBottomDp()
+                CompositionLocalProvider(LocalCommentSeek provides onSeekCommentMs) {
+                    when (activeSplitLayout) {
+                        LandscapeSplitLayout.LEFT_INFO_RIGHT_COMMENT -> {
+                            Box(Modifier.fillMaxSize()) {
+                                VideoInfoTab(
+                                    detail = state.detail,
+                                    isLoading = state.isLoading,
+                                    error = state.error,
+                                    selectedCid = state.selectedCid,
+                                    onRetry = viewModel::load,
+                                    onSelectPart = selectPart,
+                                    onSelectEpisode = selectEpisode,
+                                    onOpenUser = onOpenUser,
+                                    onOpenVideo = onOpenRelatedVideo,
+                                    related = state.related,
+                                    container = container,
+                                    liked = state.liked,
+                                    disliked = state.disliked,
+                                    coined = state.coined,
+                                    favorited = state.favorited,
+                                    following = state.following,
+                                    upFollowers = state.upFollowers,
+                                    upOfficialType = state.upOfficialType,
+                                    upOfficialDesc = state.upOfficialDesc,
+                                    onLike = viewModel::toggleLike,
+                                    onTriple = viewModel::triple,
+                                    onDislike = viewModel::toggleDislike,
+                                    showDislike = showVideoDislike,
+                                    onCoin = { coinDialogVisible = true },
+                                    onFavorite = openFavorite,
+                                    onWatchLater = viewModel::addToWatchLater,
+                                    onFollow = viewModel::toggleFollow,
+                                    onShare = onShareVideo,
+                                    onDownload = openDownload,
+                                    downloaded = currentPartCached,
+                                    listState = infoListState,
+                                    topInset = 16.dp,
+                                    bottomInset = navBarBottom,
+                                    chapters = subtitleController.chapters,
+                                    positionMsProvider = { clock.positionMs },
+                                    onSelectChapter = onSelectChapter,
+                                    onOpenChapters = { chapterDialogVisible = true },
+                                    onTagClick = onTagClick,
+                                    sponsorLabel = sponsorLabel,
+                                    promotedBadge = promotedBadge,
+                                    bvid = bvid,
+                                    isRelatedLoading = state.isRelatedLoading,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start)),
+                                )
+                                if (nav.playQueue.items.isNotEmpty()) {
+                                    VideoCornerFab(
+                                        icon = COUIIcons.Playlist,
+                                        contentDescription = "播放队列",
+                                        onClick = { queueSheetVisible = true },
+                                        navBarBottom = navBarBottom,
+                                    )
+                                }
+                            }
+                        }
+
+                        LandscapeSplitLayout.LEFT_SUMMARY_RIGHT_TABS -> {
+                            VideoSplitSummaryPanel(
+                                detail = state.detail,
+                                isLoading = state.isLoading,
+                                error = state.error,
+                                onRetry = viewModel::load,
+                                onOpenUser = onOpenUser,
+                                liked = state.liked,
+                                disliked = state.disliked,
+                                coined = state.coined,
+                                favorited = state.favorited,
+                                following = state.following,
+                                upFollowers = state.upFollowers,
+                                upOfficialType = state.upOfficialType,
+                                upOfficialDesc = state.upOfficialDesc,
+                                onLike = viewModel::toggleLike,
+                                onTriple = viewModel::triple,
+                                onDislike = viewModel::toggleDislike,
+                                showDislike = showVideoDislike,
+                                onCoin = { coinDialogVisible = true },
+                                onFavorite = openFavorite,
+                                onWatchLater = viewModel::addToWatchLater,
+                                onFollow = viewModel::toggleFollow,
+                                onShare = onShareVideo,
+                                onDownload = openDownload,
+                                downloaded = currentPartCached,
+                                bottomInset = navBarBottom,
+                                onTagClick = onTagClick,
+                                sponsorLabel = sponsorLabel,
+                                promotedBadge = promotedBadge,
+                                bvid = bvid,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        LandscapeSplitLayout.LEFT_PLAYER_RIGHT_DETAIL -> Unit
+                    }
+                }
+            }
+        },
         detailContent = {
+            val detailLayoutMode = if (!LocalStageSplitLandscape.current) {
+                VideoDetailLayoutMode.PORTRAIT_TABS
+            } else {
+                when (activeSplitLayout) {
+                    LandscapeSplitLayout.LEFT_INFO_RIGHT_COMMENT -> VideoDetailLayoutMode.SPLIT_COMMENT_ONLY
+                    LandscapeSplitLayout.LEFT_SUMMARY_RIGHT_TABS -> VideoDetailLayoutMode.SPLIT_SUMMARY_TABS
+                    LandscapeSplitLayout.LEFT_PLAYER_RIGHT_DETAIL -> VideoDetailLayoutMode.PORTRAIT_TABS
+                }
+            }
             VideoDetailSection(
                 container = container,
                 nav = nav,
@@ -493,53 +860,49 @@ fun VideoScreen(
                 onSelectEpisode = selectEpisode,
                 onOpenQueue = { queueSheetVisible = true },
                 onOpenCoin = { coinDialogVisible = true },
-                onOpenFavorite = {
-                    if (!container.session.isLoggedIn()) {
-                        viewModel.showLoginHint()
-                    } else {
-                        scope.launch {
-                            container.favorites.folders(container.session.mid(), state.detail?.aid)
-                                .onSuccess { favoriteFolders = it }
-                                .onFailure { viewModel.showMessage(it.message ?: "收藏夹加载失败") }
-                        }
-                    }
-                },
-                onShare = { shareVideo(context, state.detail?.title.orEmpty(), bvid) },
+                onOpenFavorite = openFavorite,
+                onShare = onShareVideo,
                 onDownload = openDownload,
                 downloaded = currentPartCached,
-                onSeekCommentMs = { ms ->
-                    player?.let { clock.seekTo(it, ms) }
-                    if (player?.isPlaying == false) player.play()
-                },
+                onSeekCommentMs = onSeekCommentMs,
                 onLike = viewModel::toggleLike, onTriple = viewModel::triple,
                 onDislike = viewModel::toggleDislike, showDislike = showVideoDislike,
                 onWatchLater = viewModel::addToWatchLater, onFollow = viewModel::toggleFollow,
-                onOpenUser = { if (it > 0L) nav.push(Route.Space(it)) },
-                onOpenVideo = { openVideoRoute(Route.Video(it)) },
+                onOpenUser = onOpenUser,
+                onOpenVideo = onOpenRelatedVideo,
                 chapters = subtitleController.chapters, positionMsProvider = { clock.positionMs },
-                onSelectChapter = {
-                    player?.let { p -> clock.seekTo(p, it.fromMs) }
-                    if (player?.isPlaying == false) player.play()
-                },
+                onSelectChapter = onSelectChapter,
                 onOpenChapters = { chapterDialogVisible = true },
-                barBackdrops = barBackdrops, blurActive = blurActive, backEnabled = !fullscreen,
+                barBackdrops = barBackdrops,
+                blurActive = blurActive,
+                preloadAdjacent = adjacentReady || detailPager.currentPage != 0,
+                backEnabled = !fullscreen,
                 commentRootId = commentRootId, commentTargetId = commentTargetId,
                 commentMatchAuthor = commentMatchAuthor, commentMatchText = commentMatchText,
-                sponsorLabel = when {
-                    !sponsorBadgeEnabled -> null
-                    sponsorController.fullSponsorMark -> SPONSOR_BADGE_CONFIRMED
-                    sponsorController.segments.any { it.category == SponsorCategory.Sponsor } ->
-                        SPONSOR_BADGE_TEXT
-                    else -> null
-                },
-                promotedBadge = promotionBadgeEnabled && promoted,
+                sponsorLabel = sponsorLabel,
+                promotedBadge = promotedBadge,
+                layoutMode = detailLayoutMode,
+                landscapeTabsPager = landscapeTabsPager,
+                recommendListState = recommendListState,
+                bvid = bvid,
             )
         },
         portraitOverlay = {
             VideoMessageToast(message = message, inPipMode = inPipMode, inFullscreen = false)
-            if (!fullscreen && playbackEntry?.collapsedBarVisible == true) {
-                PortraitCollapsedAutoNextOverlay(autoNextController, nav)
+            if (!fullscreen && lineSwitchVisible && !inPipMode) {
+                PlaybackLineSwitchPrompt(
+                    fullscreen = false,
+                    bottomPad = 24.dp,
+                    endPad = 12.dp,
+                    onSwitch = switchPlaybackLine,
+                    onDismiss = dismissLineSwitch,
+                    modifier = Modifier.navigationBarsPadding(),
+                )
             }
+            PortraitCollapsedAutoNextOverlay(
+                controller = autoNextController,
+                visible = !fullscreen && playbackEntry?.collapsedBarVisible == true,
+            )
         },
         portraitCollapsedBar = {
             VideoCollapsedBarSlot(
@@ -571,6 +934,7 @@ fun VideoScreen(
             settingsRepository = container.settings,
             onDismissDanmakuSettings = { danmakuSettingsDialogVisible = false },
             chapterDialogVisible = chapterDialogVisible, chapters = subtitleController.chapters,
+            showChapterThumbnails = detailChapterThumbnails,
             positionMs = clock.positionMs,
             onSelectChapter = {
                 chapterDialogVisible = false
@@ -591,8 +955,18 @@ fun VideoScreen(
             if (queued.video.bvid != nav.playQueue.playingBvid) {
                 viewModel.flushHeartbeat((player?.currentPosition ?: 0L) / 1000, container.scope)
                 nav.playQueue.jumpTo(nav.playQueue.items.indexOf(queued))
-                nav.replaceTop(Route.Video(queued.video.bvid, queued.startSec))
+                nav.replaceTop(
+                    Route.Video(
+                        queued.video.bvid,
+                        queued.startSec,
+                        cover = queued.video.cover,
+                        initialAspect = VideoAspectCache.resolve(queued.video.bvid, queued.video.aspect),
+                    ),
+                )
             }
         },
     )
 }
+
+private const val LINE_SWITCH_PROMPT_TIMEOUT_MS = 12_000L
+private const val LINE_SWITCH_COOLDOWN_MS = 120_000L

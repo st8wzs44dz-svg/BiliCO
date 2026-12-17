@@ -14,12 +14,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import erl.bilico.data.settings.HomeTabType
+import erl.bilico.data.settings.RankingSectionStyle
 import erl.bilico.di.AppContainer
 import erl.bilico.feature.live.LiveListScreen
 import erl.bilico.feature.pgc.BangumiRankSection
 import erl.bilico.feature.pgc.CinemaRankSection
 import erl.bilico.feature.rank.RankingSection
 import erl.bilico.ui.NavState
+import erl.bilico.ui.pinnedDp
+import io.github.suqi8.coui.kmp.basic.TabRowDefaults
+import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
@@ -31,6 +35,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  */
 class FeedScrollStates(
     val recommend: LazyGridState,
+    val following: LazyGridState,
     val hot: LazyGridState,
     val ranking: LazyGridState,
     val bangumi: LazyGridState,
@@ -39,6 +44,7 @@ class FeedScrollStates(
 ) {
     fun stateFor(tab: HomeTabType): LazyGridState = when (tab) {
         HomeTabType.RECOMMEND -> recommend
+        HomeTabType.FOLLOWING -> following
         HomeTabType.HOT -> hot
         HomeTabType.RANKING -> ranking
         HomeTabType.BANGUMI -> bangumi
@@ -50,13 +56,14 @@ class FeedScrollStates(
 @Composable
 fun rememberFeedScrollStates(): FeedScrollStates {
     val recommend = rememberLazyGridState()
+    val following = rememberLazyGridState()
     val hot = rememberLazyGridState()
     val ranking = rememberLazyGridState()
     val bangumi = rememberLazyGridState()
     val cinema = rememberLazyGridState()
     val live = rememberLazyGridState()
-    return remember(recommend, hot, ranking, bangumi, cinema, live) {
-        FeedScrollStates(recommend, hot, ranking, bangumi, cinema, live)
+    return remember(recommend, following, hot, ranking, bangumi, cinema, live) {
+        FeedScrollStates(recommend, following, hot, ranking, bangumi, cinema, live)
     }
 }
 
@@ -72,14 +79,29 @@ fun FeedScreen(
     pagerState: PagerState,
     refreshTick: Int,
     scrollStates: FeedScrollStates = rememberFeedScrollStates(),
+    rankingSectionIndex: Int = 0,
+    onRankingSectionSelect: (Int) -> Unit = {},
+    rankingSectionStyle: RankingSectionStyle = RankingSectionStyle.CHIPS,
+    singleRowTopBar: Boolean = false,
 ) {
     val recommendState = scrollStates.recommend
+    val followingState = scrollStates.following
     val hotState = scrollStates.hot
     val rankingState = scrollStates.ranking
     val bangumiState = scrollStates.bangumi
     val cinemaState = scrollStates.cinema
     val liveState = scrollStates.live
-    val segmentTop = topInset + 8.dp
+    val hasSecondRow = tabs.size > 1 && !singleRowTopBar
+    val pullTop = if (hasSecondRow) {
+        topInset + feedSegmentRowHeight()
+    } else {
+        topInset
+    }
+    val segmentTop = if (hasSecondRow) {
+        pullTop + 8.dp
+    } else {
+        pullTop + 12.dp
+    }
 
     // 点胶囊翻页；滑完一页再把选中态写回去。
     // 回写必须等翻页停稳：动画途中 currentPage 会先经过中间那页，写回去会把动画打断在半路。
@@ -97,17 +119,30 @@ fun FeedScreen(
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
-            beyondViewportPageCount = 0,
+            beyondViewportPageCount = 1,
             key = { tabs[it].id },
         ) { page ->
             val tab = tabs.getOrNull(page) ?: return@HorizontalPager
             val active = segment == page
+            erl.bilico.ui.components.PagerPageVisibilityScope(pagerState, page) {
             when (tab) {
                 HomeTabType.RECOMMEND -> RecommendFeed(
                     container = container,
                     nav = nav,
                     topInset = segmentTop,
+                    pullTopInset = pullTop,
                     listState = recommendState,
+                    active = active,
+                    onCollapse = onCollapse,
+                    refreshTick = refreshTick,
+                )
+
+                HomeTabType.FOLLOWING -> FollowingFeedSection(
+                    container = container,
+                    nav = nav,
+                    topInset = segmentTop,
+                    pullTopInset = pullTop,
+                    listState = followingState,
                     active = active,
                     onCollapse = onCollapse,
                     refreshTick = refreshTick,
@@ -117,6 +152,7 @@ fun FeedScreen(
                     container = container,
                     nav = nav,
                     topInset = segmentTop,
+                    pullTopInset = pullTop,
                     listState = hotState,
                     active = active,
                     onCollapse = onCollapse,
@@ -127,16 +163,21 @@ fun FeedScreen(
                     container = container,
                     nav = nav,
                     topInset = segmentTop,
+                    pullTopInset = pullTop,
                     listState = rankingState,
                     active = active,
                     onCollapse = onCollapse,
                     refreshTick = refreshTick,
+                    selectedSection = rankingSectionIndex,
+                    onSelectSection = onRankingSectionSelect,
+                    sectionStyle = rankingSectionStyle,
                 )
 
                 HomeTabType.BANGUMI -> BangumiRankSection(
                     container = container,
                     nav = nav,
                     topInset = segmentTop,
+                    pullTopInset = pullTop,
                     gridState = bangumiState,
                     active = active,
                     onCollapse = onCollapse,
@@ -147,6 +188,7 @@ fun FeedScreen(
                     container = container,
                     nav = nav,
                     topInset = segmentTop,
+                    pullTopInset = pullTop,
                     gridState = cinemaState,
                     active = active,
                     onCollapse = onCollapse,
@@ -157,18 +199,29 @@ fun FeedScreen(
                     container = container,
                     nav = nav,
                     topInset = segmentTop,
+                    pullTopInset = pullTop,
+                    refreshTick = refreshTick,
                     gridState = liveState,
                     active = active,
                     onCollapse = onCollapse,
-                    refreshTick = refreshTick,
                 )
+            }
             }
         }
     }
 }
 
-/** 分类胶囊占掉的一条高度；列表和下拉刷新都要把它让出来。 */
-internal val FeedSegmentRowHeight = 44.dp
+/**
+ * 双行顶栏第二行（分类胶囊）在页面坐标系里占掉的高度：行间距 11dp + 胶囊 40dp + 行下留白 6dp。
+ * 行高钉在 360dp 密度上，这里换算回页面密度；列表和下拉刷新都要把它让出来，
+ * 首项才不会钻到胶囊底下。
+ */
+@Composable
+internal fun feedSegmentRowHeight(): Dp = pinnedDp(
+    TwoRowTopAppBarDefaults.SecondRowGap +
+        TabRowDefaults.TabRowWithContourHeight +
+        TwoRowTopAppBarDefaults.SecondRowBottom,
+)
 
 /** 热门与排行榜的列数：竖屏一律两列，和番剧榜对齐。 */
 internal const val FeedColumns = 2

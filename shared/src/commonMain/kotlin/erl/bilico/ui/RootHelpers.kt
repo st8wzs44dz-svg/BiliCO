@@ -25,10 +25,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -59,6 +57,7 @@ import kotlin.math.roundToInt
 import erl.bilico.di.AppContainer
 import erl.bilico.platform.LocalPlatformContext
 import erl.bilico.platform.ScreenConfig
+import erl.bilico.platform.platformUseRasterizedExitSnapshot
 import erl.bilico.platform.platformUsesOffscreenExpandCompositing
 import erl.bilico.platform.rememberPlatformScreenCornerRadius
 import erl.bilico.platform.rememberPlatformStatusBarTopPx
@@ -87,15 +86,19 @@ internal data class ExpandShape(
         val width = widthPx.coerceIn(0f, size.width)
         val height = heightPx.coerceIn(0f, size.height)
         val radius = radiusPx.coerceAtLeast(0f)
-        return Outline.Rounded(
-            RoundRect(
-                left = 0f,
-                top = 0f,
-                right = width,
-                bottom = height,
-                cornerRadius = CornerRadius(radius, radius),
-            ),
-        )
+        if (width <= 0f || height <= 0f) return Outline.Rectangle(Rect.Zero)
+        if (radius <= 0.5f) return Outline.Rectangle(Rect(0f, 0f, width, height))
+        val path = Path().apply {
+            addSquircleRect(
+                width = width,
+                height = height,
+                cornerRadius = radius,
+                squircleEnabled = true,
+                capsuleCircleBlend = true,
+                weight = weight,
+            )
+        }
+        return Outline.Generic(path)
     }
 }
 
@@ -151,6 +154,7 @@ internal class ExpandOriginVisibility(
             if (!entry.expand || entry.minimizingToOrb) continue
             if (entry.progress.value <= 0.0005f && !entry.exiting && !entry.previewing) continue
             val active = entry.activeOrigin ?: continue
+            if (active.layer.isReleased && active.rasterBitmap == null) continue
             if (active === origin) return true
             val sameRow = active.rowKey != null && active.rowKey == origin.rowKey
             if (!sameRow) continue
@@ -186,6 +190,7 @@ internal fun ExpandLayer(
     val bounds = origin?.bounds
     val statusBarTop = rememberPlatformStatusBarTopPx()
     val surface = pageContainerColor()
+    val isPlayback = entry.route.isPlayback()
     val exiting = entry.exiting || entry.previewing
     val parentSurfaceAlpha = LocalPlayerSurfaceAlpha.current
     val surfaceAlphaProvider: () -> Float = remember(entry, parentSurfaceAlpha) {
@@ -277,7 +282,9 @@ internal fun ExpandLayer(
                 val originWeight = if (entry.minimizingToOrb) SquircleDefaults.WeightNormal else CardDefaults.Weight
                 val cornerWeight = lerp(originWeight, SquircleDefaults.WeightNormal, pClamped)
                 if (p < 1f || dragOffset != Offset.Zero) {
-                    shape = ExpandShape(width / scale, height / scale, radius, cornerWeight)
+                    val clipW = (width / scale).coerceIn(0f, size.width)
+                    val clipH = (height / scale).coerceIn(0f, size.height)
+                    shape = ExpandShape(clipW, clipH, radius, cornerWeight)
                     clip = true
                 } else {
                     clip = false
@@ -291,12 +298,6 @@ internal fun ExpandLayer(
                 val p = frameProgress(progress())
                 if (!exiting && p <= 0.0005f) return@drawWithContent
                 drawContent()
-                if (!exiting || entry.minimizingToOrb || platformUsesOffscreenExpandCompositing || !entry.route.isPlayback()) {
-                    return@drawWithContent
-                }
-                // 播放页保留顶层卡片淡入以避开原生 UIKitView 视频表面半透明叠层。
-                val cardAlpha = ((0.24f - p.coerceIn(0f, 1f)) / 0.18f).coerceIn(0f, 1f)
-                if (cardAlpha > 0f) drawCardSnapshot(origin, bounds, alpha = cardAlpha, surface = surface)
             },
     ) {
         if (platformUsesOffscreenExpandCompositing) {
@@ -304,9 +305,9 @@ internal fun ExpandLayer(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val transitioning = entry.expand && origin != null && bounds != null &&
-                            (exiting || progress() < 1f || enterContentAlpha() < 0.999f)
-                        compositingStrategy = if (transitioning && !entry.hasSurfaceView) {
+                        val needsOffscreenCrossfade = entry.expand && origin != null && bounds != null &&
+                            exiting && entry.minimizingToOrb
+                        compositingStrategy = if (needsOffscreenCrossfade && !entry.hasSurfaceView) {
                             CompositingStrategy.Offscreen
                         } else {
                             CompositingStrategy.Auto
@@ -316,12 +317,33 @@ internal fun ExpandLayer(
                         if (!entry.expand || origin == null || bounds == null) return@drawBehind
                         val p = frameProgress(progress())
                         if (exiting) {
-                            if (p < 1f) drawRect(surface)
+                            if (p < 1f) {
+                                if (isPlayback) {
+                                    // 仅补齐上移后露出的底部 statusBarTop 窄带，避免浅色底透出黑色播放器边缘产生 1px 闪烁白边。
+                                    val bottomGapY = (size.height - statusBarTop - 4f).coerceAtLeast(0f)
+                                    drawRect(
+                                        color = surface,
+                                        topLeft = Offset(0f, bottomGapY),
+                                        size = Size(size.width, size.height - bottomGapY),
+                                    )
+                                } else {
+                                    drawRect(surface)
+                                }
+                            }
                             return@drawBehind
                         }
                         val ca = enterContentAlpha()
                         if (p < 1f || ca < 0.999f) {
-                            drawRect(surface)
+                            if (isPlayback) {
+                                val splitY = minOf(size.width * 9f / 16f, size.height * 0.45f)
+                                drawRect(
+                                    color = surface,
+                                    topLeft = Offset(0f, splitY),
+                                    size = Size(size.width, (size.height - splitY).coerceAtLeast(0f)),
+                                )
+                            } else {
+                                drawRect(surface)
+                            }
                             if (ca < 0.999f) drawCardSnapshot(origin, bounds, alpha = 1f, surface = null)
                         }
                     }
@@ -347,7 +369,9 @@ internal fun ExpandLayer(
                         },
                 ) {
                     CompositionLocalProvider(LocalPlayerSurfaceAlpha provides surfaceAlphaProvider) {
-                        Box(Modifier.fillMaxSize().background(surface)) { content() }
+                        Box(
+                            if (isPlayback) Modifier.fillMaxSize() else Modifier.fillMaxSize().background(surface),
+                        ) { content() }
                     }
                 }
             }
@@ -414,8 +438,9 @@ private fun DrawScope.drawCardSnapshot(origin: ExpandOrigin, bounds: Rect, alpha
     val layer = origin.layer
     val layerSize = layer.size
     if (layerSize.width <= 0 || layerSize.height <= 0 || bounds.width <= 0f || bounds.height <= 0f) return
-    if (origin.rasterBitmap == null || origin.rasterKey != origin.refreshKey) {
-        origin.rasterBitmap = rasterizeLayerToImageBitmap(layer)
+    val rasterizeOrigin = platformUseRasterizedExitSnapshot || !platformUsesOffscreenExpandCompositing
+    if (rasterizeOrigin && (origin.rasterBitmap == null || origin.rasterKey != origin.refreshKey)) {
+        origin.rasterBitmap = rasterizeLayerToImageBitmap(layer, scale = 1f)
         origin.rasterKey = origin.refreshKey
     }
     val bmp = origin.rasterBitmap

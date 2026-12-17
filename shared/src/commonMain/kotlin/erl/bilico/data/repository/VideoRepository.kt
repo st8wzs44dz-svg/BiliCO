@@ -16,6 +16,7 @@ import erl.bilico.data.network.WbiKeyManager
 import erl.bilico.data.network.WbiUtils
 import erl.bilico.data.session.SessionRepository
 import erl.bilico.data.util.Formatters
+import erl.bilico.data.util.VideoAspectCache
 import erl.bilico.platform.ioDispatcher
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
@@ -31,16 +32,17 @@ class VideoRepository(
     private val session: SessionRepository,
     private val redirectHttp: HttpClient,
 ) {
-    suspend fun resolveShortLink(url: String): String? = withContext(ioDispatcher) {
+    suspend fun resolveRedirectUrl(url: String): String? = withContext(ioDispatcher) {
         val target = url.trim()
         if (!target.startsWith("http", ignoreCase = true)) return@withContext null
         runCatching {
             buvid.ensure()
-            val response = redirectHttp.get(target)
-            val landed = response.request.url.toString()
-            BvidInUrl.find(landed)?.value
+            redirectHttp.get(target).request.url.toString()
         }.getOrNull()
     }
+
+    suspend fun resolveShortLink(url: String): String? =
+        resolveRedirectUrl(url)?.let { BvidInUrl.find(it)?.value }
 
     suspend fun detail(bvid: String): Result<VideoDetail> = withContext(ioDispatcher) {
         runCatching {
@@ -71,11 +73,14 @@ class VideoRepository(
                         val arc = episode.arc
                         val episodeBvid = episode.bvid.ifBlank { arc.bvid }
                         if (episodeBvid.isBlank()) return@mapNotNull null
+                        val epAspect = arc.dimension?.aspectRatio() ?: 0f
+                        VideoAspectCache.record(episodeBvid, epAspect)
                         VideoEpisode(
                             bvid = episodeBvid,
                             cid = episode.cid,
                             title = episode.title.ifBlank { arc.title },
                             durationSec = arc.duration,
+                            aspect = epAspect,
                         )
                     }
                 season.id.takeIf { episodes.isNotEmpty() }?.let {
@@ -88,6 +93,11 @@ class VideoRepository(
                 owner = data.owner,
                 staff = data.staff,
             )
+            val detailAspect = data.dimension?.aspectRatio()
+                ?.takeIf { it > 0f }
+                ?: pages.firstOrNull { it.aspect > 0f }?.aspect
+                ?: 0f
+            VideoAspectCache.record(data.bvid.ifBlank { bvid }, detailAspect)
             VideoDetail(
                 bvid = data.bvid,
                 aid = data.aid,
@@ -110,10 +120,7 @@ class VideoRepository(
                 pages = pages,
                 collection = collection,
                 tags = tags,
-                aspect = data.dimension?.aspectRatio()
-                    ?.takeIf { it > 0f }
-                    ?: pages.firstOrNull { it.aspect > 0f }?.aspect
-                    ?: 0f,
+                aspect = detailAspect,
             )
         }
     }
@@ -197,7 +204,9 @@ class VideoRepository(
             val signed = WbiUtils.sign(params, keys.first, keys.second)
             val response = runCatching { api.playUrl(signed) }.getOrNull()
             if (response != null && response.code == 0 && response.data != null) {
-                return@runCatching response.data.toPlaybackSource(qn, cdn, vipAccount = session.isVip())
+                return@runCatching response.data.toPlaybackSource(qn, cdn, vipAccount = session.isVip()).also {
+                    VideoAspectCache.recordIfAbsent(bvid, it.aspect)
+                }
             }
 
             val legacyParams = mapOf(
@@ -216,7 +225,9 @@ class VideoRepository(
             if (legacy.code != 0 || data == null) {
                 error(legacy.message.ifBlank { "播放地址获取失败(${legacy.code})" })
             }
-            data.toPlaybackSource(qn, cdn, vipAccount = session.isVip())
+            data.toPlaybackSource(qn, cdn, vipAccount = session.isVip()).also {
+                VideoAspectCache.recordIfAbsent(bvid, it.aspect)
+            }
         }
     }
 
@@ -240,7 +251,7 @@ class VideoRepository(
             )
             val signed = WbiUtils.sign(params, keys.first, keys.second)
             val data = runCatching { api.playUrl(signed) }.getOrNull()
-                ?.takeIf { it.code == 0 }?.data
+                ?.takeIf { it.code == 0 && !it.data?.durl.isNullOrEmpty() }?.data
                 ?: api.playUrlLegacy(
                     mapOf(
                         "bvid" to bvid,
@@ -293,6 +304,8 @@ class VideoRepository(
                 .filter { it.bvid.isNotBlank() && it.title.isNotBlank() }
                 .map { item ->
                     val seconds = item.duration.toLong().coerceAtLeast(0L)
+                    val resolvedAspect = item.dimension?.aspectRatio() ?: 0f
+                    VideoAspectCache.record(item.bvid, resolvedAspect)
                     FeedVideo(
                         bvid = item.bvid,
                         aid = item.aid,
@@ -308,6 +321,7 @@ class VideoRepository(
                         playCountText = Formatters.formatStat(item.stat.view),
                         danmakuText = Formatters.formatStat(item.stat.danmaku),
                         durationText = Formatters.formatDuration(seconds),
+                        aspect = resolvedAspect,
                     )
                 }
         }

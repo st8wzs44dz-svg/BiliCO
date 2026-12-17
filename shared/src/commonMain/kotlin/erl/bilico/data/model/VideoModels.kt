@@ -115,6 +115,7 @@ data class UgcArc(
     val duration: Long = 0,
     val pubdate: Long = 0,
     val stat: VideoStat = VideoStat(),
+    val dimension: VideoDimension? = null,
 )
 
 @Serializable
@@ -145,6 +146,13 @@ data class VideoPage(
 )
 
 @Serializable
+data class PagelistResponse(
+    val code: Int = 0,
+    val message: String = "",
+    val data: List<VideoPage>? = null,
+)
+
+@Serializable
 data class RelatedResponse(
     val code: Int = 0,
     val message: String = "",
@@ -161,6 +169,7 @@ data class RelatedItem(
     val pubdate: Long = 0,
     val owner: VideoOwner = VideoOwner(),
     val stat: VideoStat = VideoStat(),
+    val dimension: VideoDimension? = null,
 )
 
 @Serializable
