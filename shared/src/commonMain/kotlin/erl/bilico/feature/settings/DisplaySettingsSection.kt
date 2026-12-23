@@ -10,15 +10,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import erl.bilico.data.model.DynamicCommonCardKind
 import erl.bilico.data.settings.CoverAspect
 import erl.bilico.data.settings.DetailPartsLayout
+import erl.bilico.data.settings.DynamicAutoPlayMode
+import erl.bilico.data.settings.DynamicCardDisplaySettings
 import erl.bilico.data.settings.TripleLikeStyle
 import erl.bilico.data.settings.FeedPreferences
 import erl.bilico.data.settings.LandscapeSplitLayout
+import erl.bilico.data.settings.MessageBadgeMode
+import erl.bilico.data.settings.MessageUnreadCategory
 import erl.bilico.data.settings.PredictiveBackBackdropStyle
 import erl.bilico.data.settings.RankingSectionStyle
+import erl.bilico.feature.video.rememberDraftIntSliderState
 import erl.bilico.ui.accentColorSummary
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import kotlin.math.roundToInt
 
 /** 设置页「显示」分组条目，包含主题配色、信息流排版与页面返回动效。 */
 internal fun displaySettingsSections(
@@ -36,6 +43,8 @@ internal fun displaySettingsSections(
     feedColumns: Int,
     feedTextScale: Float,
     dynamicColumns: Int,
+    dynamicAutoPlay: DynamicAutoPlayMode,
+    dynamicCards: DynamicCardDisplaySettings,
     feedRefreshCount: Int,
     feedRefreshOnLaunch: Boolean,
     searchHotGrid: Boolean,
@@ -46,6 +55,8 @@ internal fun displaySettingsSections(
     rankingSectionStyle: RankingSectionStyle,
     rankingSectionArrow: Boolean,
     showVideoDislike: Boolean,
+    messageBadgeMode: MessageBadgeMode,
+    messageUnreadTypesSummary: String,
     tripleLikeStyle: TripleLikeStyle,
     relatedVideoCardFrame: Boolean,
     detailShowChapters: Boolean,
@@ -66,6 +77,9 @@ internal fun displaySettingsSections(
     onFeedColumnsChange: (Int) -> Unit,
     onFeedTextScaleChange: (Float) -> Unit,
     onDynamicColumnsChange: (Int) -> Unit,
+    onDynamicAutoPlayChange: (DynamicAutoPlayMode) -> Unit,
+    onDynamicCardsEnabledChange: (Boolean) -> Unit,
+    onDynamicCardKindChange: (DynamicCommonCardKind, Boolean) -> Unit,
     onFeedRefreshCountChange: (Int) -> Unit,
     onFeedRefreshOnLaunchChange: (Boolean) -> Unit,
     onSearchHotGridChange: (Boolean) -> Unit,
@@ -76,6 +90,8 @@ internal fun displaySettingsSections(
     onRankingSectionStyleChange: (RankingSectionStyle) -> Unit,
     onRankingSectionArrowChange: (Boolean) -> Unit,
     onShowVideoDislikeChange: (Boolean) -> Unit,
+    onMessageBadgeModeChange: (MessageBadgeMode) -> Unit,
+    onOpenMessageUnreadTypes: () -> Unit,
     onTripleLikeStyleChange: (TripleLikeStyle) -> Unit,
     onRelatedVideoCardFrameChange: (Boolean) -> Unit,
     onDetailShowChaptersChange: (Boolean) -> Unit,
@@ -230,15 +246,20 @@ internal fun displaySettingsSections(
             summary = "推荐页面每行显示的视频列数",
             keywords = "单列 双列 首页 排版 网格",
         ) { pos ->
-            SettingsDropdownRow(
-                items = FEED_COLUMN_OPTIONS,
-                selectedIndex = (feedColumns - FeedPreferences.MIN_COLUMNS)
-                    .coerceIn(0, FEED_COLUMN_OPTIONS.lastIndex),
+            val sliderState = rememberDraftIntSliderState(
+                feedColumns.coerceIn(FeedPreferences.MIN_COLUMNS, FeedPreferences.MAX_COLUMNS),
+            )
+            SettingsSliderRow(
+                value = sliderState.draftValue,
+                onValueChange = { sliderState.draftValue = it },
+                onValueChangeFinished = { sliderState.commit(onFeedColumnsChange) },
                 title = "推荐列数",
                 summary = "推荐页面每行显示的视频列数",
+                valueText = "${sliderState.roundedInt} 列",
+                valueRange = FeedPreferences.MIN_COLUMNS.toFloat()..FeedPreferences.MAX_COLUMNS.toFloat(),
+                steps = FeedPreferences.MAX_COLUMNS - FeedPreferences.MIN_COLUMNS - 1,
                 modifier = Modifier.testTag("settings_feed_columns"),
                 cardListPosition = pos,
-                onSelectedIndexChange = { index -> onFeedColumnsChange(FeedPreferences.MIN_COLUMNS + index) },
             )
         },
         SettingsEntry(
@@ -247,37 +268,106 @@ internal fun displaySettingsSections(
             summary = "动态页面每行显示的动态列数",
             keywords = "动态 单列 双列 瀑布流 排版 网格",
         ) { pos ->
-            SettingsDropdownRow(
-                items = FEED_COLUMN_OPTIONS,
-                selectedIndex = (dynamicColumns - FeedPreferences.MIN_COLUMNS)
-                    .coerceIn(0, FEED_COLUMN_OPTIONS.lastIndex),
+            val sliderState = rememberDraftIntSliderState(
+                dynamicColumns.coerceIn(FeedPreferences.MIN_COLUMNS, FeedPreferences.MAX_COLUMNS),
+            )
+            SettingsSliderRow(
+                value = sliderState.draftValue,
+                onValueChange = { sliderState.draftValue = it },
+                onValueChangeFinished = { sliderState.commit(onDynamicColumnsChange) },
                 title = "动态列数",
                 summary = "动态页面每行显示的动态列数",
+                valueText = "${sliderState.roundedInt} 列",
+                valueRange = FeedPreferences.MIN_COLUMNS.toFloat()..FeedPreferences.MAX_COLUMNS.toFloat(),
+                steps = FeedPreferences.MAX_COLUMNS - FeedPreferences.MIN_COLUMNS - 1,
                 modifier = Modifier.testTag("settings_dynamic_columns"),
                 cardListPosition = pos,
-                onSelectedIndexChange = { index -> onDynamicColumnsChange(FeedPreferences.MIN_COLUMNS + index) },
             )
         },
+        SettingsEntry(
+            id = "dynamic_auto_play",
+            title = "动态自动播放",
+            summary = "滑到视野焦点的视频与直播自动静音播放",
+            keywords = "动态 视频 直播 自动播放 视线 焦点 预览 静音 WiFi 流量",
+        ) { pos ->
+            SettingsDropdownRow(
+                items = DYNAMIC_AUTO_PLAY_OPTIONS,
+                selectedIndex = dynamicAutoPlay.code.coerceIn(0, DYNAMIC_AUTO_PLAY_OPTIONS.lastIndex),
+                title = "动态自动播放",
+                summary = "滑到视野焦点的视频与直播自动静音播放",
+                modifier = Modifier.testTag("settings_dynamic_auto_play"),
+                cardListPosition = pos,
+                onSelectedIndexChange = { index ->
+                    onDynamicAutoPlayChange(DynamicAutoPlayMode.fromCode(index))
+                },
+            )
+        },
+        SettingsEntry(
+            id = "dynamic_cards_enabled",
+            title = "显示动态卡片",
+            summary = "显示预约、活动、游戏等附加卡片",
+            keywords = "动态 卡片 预约 活动 游戏 番剧 影视 视频 链接 隐藏 显示",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = dynamicCards.enabled,
+                onCheckedChange = onDynamicCardsEnabledChange,
+                title = "显示动态卡片",
+                summary = "显示预约、活动、游戏等附加卡片",
+                modifier = Modifier.testTag("settings_dynamic_cards_enabled"),
+                cardListPosition = pos,
+            )
+        },
+        *DynamicCommonCardKind.entries.map { kind ->
+            SettingsEntry(
+                id = "dynamic_cards_${kind.name.lowercase()}",
+                title = kind.label,
+                summary = kind.summary,
+                keywords = "动态 卡片 ${kind.label} ${kind.summary}",
+                visible = dynamicCards.enabled,
+            ) { pos ->
+                SettingsSwitchRow(
+                    checked = dynamicCards.isKindEnabled(kind),
+                    onCheckedChange = { checked -> onDynamicCardKindChange(kind, checked) },
+                    title = kind.label,
+                    summary = kind.summary,
+                    modifier = Modifier.testTag("settings_dynamic_cards_${kind.name.lowercase()}"),
+                    cardListPosition = pos,
+                )
+            }
+        }.toTypedArray(),
         SettingsEntry(
             id = "feed_text_scale",
             title = "推荐首页字体大小",
             summary = "只调整推荐页面视频卡片的标题、UP 主和数据字体",
             keywords = "推荐 首页 字体 大小 文字 放大 平板 iPad",
         ) { pos ->
-            SettingsDropdownRow(
-                items = listOf("标准", "较大", "大号"),
-                selectedIndex = when {
-                    feedTextScale >= 1.25f -> 2
-                    feedTextScale >= 1.12f -> 1
-                    else -> 0
+            val minPercent = (FeedPreferences.MIN_TEXT_SCALE * 100f).roundToInt()
+            val maxPercent = (FeedPreferences.MAX_TEXT_SCALE * 100f).roundToInt()
+            val stepCount = (maxPercent - minPercent) / FEED_TEXT_SCALE_STEP_PERCENT
+            val initialStep = (
+                (feedTextScale.coerceIn(FeedPreferences.MIN_TEXT_SCALE, FeedPreferences.MAX_TEXT_SCALE) * 100f -
+                    minPercent) / FEED_TEXT_SCALE_STEP_PERCENT
+                ).roundToInt().coerceIn(0, stepCount)
+            val sliderState = rememberDraftIntSliderState(initialStep)
+            val previewPercent = (minPercent + sliderState.roundedInt * FEED_TEXT_SCALE_STEP_PERCENT)
+                .coerceIn(minPercent, maxPercent)
+            SettingsSliderRow(
+                value = sliderState.draftValue,
+                onValueChange = { sliderState.draftValue = it },
+                onValueChangeFinished = {
+                    sliderState.commit { step ->
+                        val percent = (minPercent + step * FEED_TEXT_SCALE_STEP_PERCENT)
+                            .coerceIn(minPercent, maxPercent)
+                        onFeedTextScaleChange(percent / 100f)
+                    }
                 },
                 title = "推荐首页字体大小",
                 summary = "只调整推荐页面视频卡片的标题、UP 主和数据字体",
+                valueText = "${previewPercent}%",
+                valueRange = 0f..stepCount.toFloat(),
+                steps = (stepCount - 1).coerceAtLeast(0),
                 modifier = Modifier.testTag("settings_feed_text_scale"),
                 cardListPosition = pos,
-                onSelectedIndexChange = { index ->
-                    onFeedTextScaleChange(listOf(1f, 1.15f, 1.3f)[index])
-                },
             )
         },
         SettingsEntry(
@@ -316,18 +406,32 @@ internal fun displaySettingsSections(
             summary = "每次下拉刷新推荐流时拉取的视频数",
             keywords = "推荐 数量 刷新",
         ) { pos ->
-            SettingsDropdownRow(
-                items = FEED_REFRESH_COUNT_LABELS,
-                selectedIndex = FeedPreferences.REFRESH_COUNT_OPTIONS
-                    .indexOf(feedRefreshCount)
-                    .let { if (it >= 0) it else DEFAULT_REFRESH_COUNT_INDEX },
+            val stepCount = (FeedPreferences.MAX_REFRESH_COUNT - FeedPreferences.MIN_REFRESH_COUNT) /
+                FEED_REFRESH_COUNT_STEP
+            val initialStep = (
+                (feedRefreshCount.coerceIn(FeedPreferences.MIN_REFRESH_COUNT, FeedPreferences.MAX_REFRESH_COUNT) -
+                    FeedPreferences.MIN_REFRESH_COUNT).toFloat() / FEED_REFRESH_COUNT_STEP
+                ).roundToInt().coerceIn(0, stepCount)
+            val sliderState = rememberDraftIntSliderState(initialStep)
+            val previewCount = (FeedPreferences.MIN_REFRESH_COUNT + sliderState.roundedInt * FEED_REFRESH_COUNT_STEP)
+                .coerceIn(FeedPreferences.MIN_REFRESH_COUNT, FeedPreferences.MAX_REFRESH_COUNT)
+            SettingsSliderRow(
+                value = sliderState.draftValue,
+                onValueChange = { sliderState.draftValue = it },
+                onValueChangeFinished = {
+                    sliderState.commit { step ->
+                        val count = (FeedPreferences.MIN_REFRESH_COUNT + step * FEED_REFRESH_COUNT_STEP)
+                            .coerceIn(FeedPreferences.MIN_REFRESH_COUNT, FeedPreferences.MAX_REFRESH_COUNT)
+                        onFeedRefreshCountChange(count)
+                    }
+                },
                 title = "下拉刷新数量",
                 summary = "每次下拉刷新推荐流时拉取的视频数",
+                valueText = "${previewCount} 个",
+                valueRange = 0f..stepCount.toFloat(),
+                steps = (stepCount - 1).coerceAtLeast(0),
                 modifier = Modifier.testTag("settings_feed_refresh_count"),
                 cardListPosition = pos,
-                onSelectedIndexChange = { index ->
-                    onFeedRefreshCountChange(FeedPreferences.REFRESH_COUNT_OPTIONS[index])
-                },
             )
         },
         SettingsEntry(
@@ -429,6 +533,41 @@ internal fun displaySettingsSections(
                 summary = "在顶栏「展开菜单」样式下显示切换箭头；关闭后可隐藏箭头，仍可点击标题切换分区",
                 modifier = Modifier.testTag("settings_ranking_section_arrow"),
                 cardListPosition = pos,
+            )
+        },
+    )
+    val messageEntries = listOf(
+        SettingsEntry(
+            id = "message_badge_mode",
+            title = "消息未读标记",
+            summary = "消息入口的未读提示样式，默认显示具体数字",
+            keywords = "消息 未读 红点 数字 隐藏 角标 提醒 badge unread",
+        ) { pos ->
+            SettingsDropdownRow(
+                items = MESSAGE_BADGE_MODE_OPTIONS,
+                selectedIndex = messageBadgeMode.code.coerceIn(0, MESSAGE_BADGE_MODE_OPTIONS.lastIndex),
+                title = "消息未读标记",
+                summary = "消息入口的未读提示样式，默认显示具体数字",
+                modifier = Modifier.testTag("settings_message_badge_mode"),
+                cardListPosition = pos,
+                onSelectedIndexChange = { index ->
+                    onMessageBadgeModeChange(MessageBadgeMode.fromCode(index))
+                },
+            )
+        },
+        SettingsEntry(
+            id = "message_unread_types",
+            title = "消息未读类型",
+            summary = messageUnreadTypesSummary,
+            keywords = "消息 未读 类型 私信 回复 提及 点赞 系统通知",
+            visible = messageBadgeMode != MessageBadgeMode.HIDDEN,
+        ) { pos ->
+            SettingsArrowRow(
+                title = "消息未读类型",
+                summary = messageUnreadTypesSummary,
+                modifier = Modifier.testTag("settings_message_unread_types"),
+                cardListPosition = pos,
+                onClick = onOpenMessageUnreadTypes,
             )
         },
     )
@@ -630,6 +769,13 @@ internal fun displaySettingsSections(
             group = SettingsGroup.Display,
         ),
         SettingsGroupSection(
+            key = "display_message",
+            title = "消息提醒",
+            entries = messageEntries,
+            headerGroupKey = "display",
+            group = SettingsGroup.Display,
+        ),
+        SettingsGroupSection(
             key = "display_video_detail",
             title = "视频详情页",
             entries = videoDetailEntries,
@@ -655,8 +801,7 @@ private val RANKING_SECTION_STYLE_OPTIONS = RankingSectionStyle.entries.map { it
 private val DETAIL_PARTS_LAYOUT_OPTIONS = DetailPartsLayout.entries.map { it.label }
 private val TRIPLE_LIKE_STYLE_OPTIONS = TripleLikeStyle.entries.map { it.label }
 private val COVER_ASPECT_OPTIONS = CoverAspect.entries.map { it.label }
-private val FEED_COLUMN_OPTIONS = (FeedPreferences.MIN_COLUMNS..FeedPreferences.MAX_COLUMNS).map { "${it} 列" }
-private val FEED_REFRESH_COUNT_LABELS = FeedPreferences.REFRESH_COUNT_OPTIONS.map { "${it} 个" }
-private val DEFAULT_REFRESH_COUNT_INDEX = FeedPreferences.REFRESH_COUNT_OPTIONS
-    .indexOf(FeedPreferences.DEFAULT_REFRESH_COUNT)
-    .coerceAtLeast(0)
+private val DYNAMIC_AUTO_PLAY_OPTIONS = DynamicAutoPlayMode.entries.map { it.label }
+private val MESSAGE_BADGE_MODE_OPTIONS = MessageBadgeMode.entries.map { it.label }
+private const val FEED_TEXT_SCALE_STEP_PERCENT = 5
+private const val FEED_REFRESH_COUNT_STEP = 2

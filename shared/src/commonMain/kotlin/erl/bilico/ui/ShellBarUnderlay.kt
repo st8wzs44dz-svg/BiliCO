@@ -110,7 +110,18 @@ internal fun MainBarUnderlay(
 ) {
     val density = LocalDensity.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val pageBarHeight = statusBarTop + TitleRowHeight
+    val verticalRailActive = LocalVerticalRailActive.current
+    val cameraCenterY = LocalVerticalRailCameraCenterY.current
+    val railHeaderTopPad = if (verticalRailActive) {
+        if (cameraCenterY != null) {
+            (cameraCenterY - statusBarTop - TitleRowHeight / 2f).coerceAtLeast(0.dp)
+        } else {
+            (12.dp - statusBarTop).coerceAtLeast(0.dp)
+        }
+    } else {
+        0.dp
+    }
+    val pageBarHeight = statusBarTop + TitleRowHeight + railHeaderTopPad
     val titleHeightPx = with(density) { TitleRowHeight.toPx() }
     val contentGap = AppBarBlurOverlayDefaults.ExtraHeight + 4.dp
     val doubleTap = Modifier.pointerInput(onDoubleTap) {
@@ -262,10 +273,20 @@ internal fun MainBarUnderlay(
                         TabRowDefaults.TabRowWithContourHeight +
                         TwoRowTopAppBarDefaults.SecondRowBottom).toPx()
                 }
-                val barCollapseShiftPx = if (!feedNeedsTwoRow) {
-                    segmentRowPx * feedWeight + (collapsed() * titleHeightPx) * (1f - feedWeight)
+                val railSecondRowAlignPx = if (verticalRailActive && cameraCenterY != null) {
+                    with(density) {
+                        (TwoRowTopAppBarDefaults.SecondRowGap +
+                            TabRowDefaults.TabRowWithContourHeight / 2f -
+                            TitleRowHeight / 2f).toPx()
+                    }.coerceAtLeast(0f)
                 } else {
-                    collapsed() * titleHeightPx
+                    0f
+                }
+                val collapsedRowShiftPx = collapsed() * (titleHeightPx + railSecondRowAlignPx)
+                val barCollapseShiftPx = if (!feedNeedsTwoRow) {
+                    segmentRowPx * feedWeight + collapsedRowShiftPx * (1f - feedWeight)
+                } else {
+                    collapsedRowShiftPx
                 }
                 TwoRowTopAppBar(
                     modifier = Modifier
@@ -278,7 +299,7 @@ internal fun MainBarUnderlay(
                         }
                         .then(if (panelCovering) Modifier.clearAndSetSemantics {} else Modifier)
                         .then(if (panelCovering) Modifier else Modifier.reportTopBarBottom(bounds)),
-                    firstRowHeight = TitleRowHeight,
+                    firstRowHeight = TitleRowHeight + railHeaderTopPad,
                     secondRowHeight = TabRowDefaults.TabRowWithContourHeight,
                     containerColor = pageContainerColor(),
                     backdrop = if (barBlurEnabled) LocalBackdrop.current else null,

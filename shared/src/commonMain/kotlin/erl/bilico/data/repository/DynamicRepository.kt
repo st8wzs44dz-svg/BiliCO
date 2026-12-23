@@ -3,6 +3,9 @@ package erl.bilico.data.repository
 import erl.bilico.data.model.ArchiveMajor
 import erl.bilico.data.model.DynamicArticleCard
 import erl.bilico.data.model.DynamicBlocked
+import erl.bilico.data.model.DynamicCommonCard
+import erl.bilico.data.model.DynamicCommonCardKind
+import erl.bilico.data.model.DynamicContent
 import erl.bilico.data.model.DynamicDesc
 import erl.bilico.data.model.DynamicHotReply
 import erl.bilico.data.model.DynamicImage
@@ -15,6 +18,7 @@ import erl.bilico.data.model.DynamicLockedUi
 import erl.bilico.data.model.DynamicMajor
 import erl.bilico.data.model.DynamicModules
 import erl.bilico.data.model.DynamicRichTextNode
+import erl.bilico.data.model.DynamicReserveInfo
 import erl.bilico.data.model.DynamicTextNode
 import erl.bilico.data.model.DynamicVideoCard
 import erl.bilico.data.model.EmoteImage
@@ -29,8 +33,11 @@ import erl.bilico.data.util.Formatters
 import erl.bilico.data.util.VideoAspectCache
 import erl.bilico.platform.ioDispatcher
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -61,6 +68,14 @@ data class DynamicOpusContent(
     val images: List<DynamicImage>,
 )
 
+/** 预约操作完成后返回的最新状态，用于在列表、转发与详情页间即时同步。 */
+data class DynamicReserveState(
+    val buttonStatus: Int,
+    val reserveTotal: Long,
+    val desc2: String,
+    val toast: String = "",
+)
+
 class DynamicRepository(
     private val api: BiliApi,
     private val buvid: BuvidManager,
@@ -68,8 +83,54 @@ class DynamicRepository(
 ) {
     val votes = DynamicVoteRepository(api, buvid, session)
     private val detailSeedCache = SynchronizedMap<String, DynamicItemUi>()
+    private val _reserveOverrides = MutableStateFlow<Map<Long, DynamicReserveState>>(emptyMap())
+    val reserveOverrides: StateFlow<Map<Long, DynamicReserveState>> = _reserveOverrides.asStateFlow()
     private val _deletedIds = MutableSharedFlow<String>(extraBufferCapacity = 32)
     val deletedIds: SharedFlow<String> = _deletedIds.asSharedFlow()
+
+    suspend fun toggleReserve(
+        reserveId: Long,
+        curBtnStatus: Int,
+        dynamicId: String,
+        reserveTotal: Long,
+        fallbackDesc2: String = "",
+    ): Result<DynamicReserveState> = withContext(ioDispatcher) {
+        runCatching {
+            require(reserveId > 0L) { "预约编号无效" }
+            buvid.ensure()
+            val csrf = session?.csrf().orEmpty()
+            require(csrf.isNotBlank()) { "登录后可用" }
+            val currentStatus = if (curBtnStatus == 2) 2 else 1
+            val body = buildJsonObject {
+                put("reserve_id", reserveId)
+                put("cur_btn_status", currentStatus)
+                if (dynamicId.isNotBlank()) put("dynamic_id_str", dynamicId.trim())
+                if (reserveTotal >= 0L) put("reserve_total", reserveTotal)
+            }
+            val response = api.reserveDynamic(csrf = csrf, body = body)
+            if (response.code != 0) {
+                val msg = when (response.code) {
+                    -101 -> "请先登录"
+                    else -> response.message.ifBlank { "预约操作失败(${response.code})" }
+                }
+                error(msg)
+            }
+            val data = response.data
+            val nextStatus = data?.finalBtnStatus?.takeIf { it == 1 || it == 2 }
+                ?: if (currentStatus == 2) 1 else 2
+            val nextTotal = data?.reserveUpdate?.takeIf { it >= 0L }
+                ?: (reserveTotal + if (nextStatus == 2) 1L else -1L).coerceAtLeast(0L)
+            val nextDesc2 = data?.descUpdate?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackDesc2
+            val updated = DynamicReserveState(
+                buttonStatus = nextStatus,
+                reserveTotal = nextTotal,
+                desc2 = nextDesc2,
+                toast = data?.toast.orEmpty().trim(),
+            )
+            _reserveOverrides.value = _reserveOverrides.value + (reserveId to updated)
+            updated
+        }
+    }
 
     suspend fun publishDynamic(
         text: String,
@@ -379,6 +440,7 @@ class DynamicRepository(
         val video = (major?.archive ?: major?.ugcSeason)?.toCard()
         val live = major?.toLiveCard(authorMid = resolvedAuthorMid)
         val vote = extractDynamicVote(content, rawNodes)
+        val commonCard = extractCommonCard(content, dynamicId = selfId)
 
         val articleId = major?.article?.id ?: 0L
         val article = if (articleId > 0L || selfId.isNotBlank()) {
@@ -397,7 +459,7 @@ class DynamicRepository(
             live != null -> DynamicKind.LIVE
             video != null -> DynamicKind.VIDEO
             images.isNotEmpty() -> DynamicKind.IMAGES
-            text.isNotEmpty() || resolvedTitle.isNotEmpty() || articleId > 0L || vote != null || chargeLocked -> DynamicKind.TEXT
+            text.isNotEmpty() || resolvedTitle.isNotEmpty() || articleId > 0L || vote != null || commonCard != null || chargeLocked -> DynamicKind.TEXT
             else -> DynamicKind.UNSUPPORTED
         }
         if (kind == DynamicKind.UNSUPPORTED && author == null) return null
@@ -452,6 +514,7 @@ class DynamicRepository(
             live = live,
             article = article,
             vote = vote,
+            commonCard = commonCard,
             forward = nested,
             forwardCount = stat?.forward?.count ?: 0,
             commentCount = stat?.comment?.count ?: 0,
@@ -472,6 +535,183 @@ class DynamicRepository(
      * 开播动态：`major.live` 和 `major.live_rcmd.content` 里是同一份直播间信息，
      * 后者是 JSON 文本，要先解一层。
      */
+    private fun extractCommonCard(content: DynamicContent?, dynamicId: String = ""): DynamicCommonCard? {
+        val major = content?.major
+        major?.common?.let { c ->
+            val title = c.title.trim()
+            val desc = c.desc.trim()
+            val cover = Formatters.normalizeImageUrl(c.cover)
+            val jump = normalizeJumpUrl(c.jumpUrl)
+            val badge = c.badge?.text.orEmpty().trim()
+            if (title.isNotEmpty() || desc.isNotEmpty() || cover.isNotEmpty()) {
+                return DynamicCommonCard(
+                    title = title.ifBlank { desc },
+                    subtitle = if (title.isNotBlank()) desc else "",
+                    cover = cover,
+                    badge = badge,
+                    jumpUrl = jump,
+                    kind = classifyCommonCardKind(badge = badge, jumpUrl = jump, title = title),
+                )
+            }
+        }
+        major?.pgc?.let { p ->
+            val title = p.title.trim()
+            val jump = normalizeJumpUrl(p.jumpUrl).ifBlank {
+                if (p.seasonId > 0L) "https://www.bilibili.com/bangumi/play/ss${p.seasonId}"
+                else if (p.epid > 0L) "https://www.bilibili.com/bangumi/play/ep${p.epid}"
+                else ""
+            }
+            if (title.isNotEmpty()) {
+                return DynamicCommonCard(
+                    title = title,
+                    subtitle = listOfNotNull(
+                        p.stat?.play?.takeIf { it.isNotBlank() }?.let { "${it}播放" },
+                        p.stat?.danmaku?.takeIf { it.isNotBlank() }?.let { "${it}弹幕" },
+                    ).joinToString(" · "),
+                    cover = Formatters.normalizeImageUrl(p.cover),
+                    badge = p.badge?.text.orEmpty().trim().ifBlank { "番剧" },
+                    jumpUrl = jump,
+                    kind = DynamicCommonCardKind.PGC,
+                )
+            }
+        }
+        val simple = major?.courses ?: major?.music ?: major?.medialist ?: major?.applet
+        if (simple != null) {
+            val title = simple.title.trim()
+            val sub = simple.subTitle.ifBlank { simple.label }.trim()
+            val cover = Formatters.normalizeImageUrl(simple.cover)
+            val badge = simple.badge?.text.orEmpty().trim()
+            val jump = normalizeJumpUrl(simple.jumpUrl)
+            if (title.isNotEmpty() || sub.isNotEmpty() || cover.isNotEmpty()) {
+                return DynamicCommonCard(
+                    title = title.ifBlank { sub },
+                    subtitle = if (title.isNotBlank()) sub else "",
+                    cover = cover,
+                    badge = badge,
+                    jumpUrl = jump,
+                    kind = classifyCommonCardKind(badge = badge, jumpUrl = jump, title = title),
+                )
+            }
+        }
+        val add = content?.additional
+        add?.common?.let { c ->
+            val title = c.title.trim()
+            val sub = c.desc1.ifBlank { c.desc2 }.trim()
+            val jump = normalizeJumpUrl(c.jumpUrl.ifBlank { c.button?.jumpUrl.orEmpty() })
+            val badge = c.headText.trim()
+            if (title.isNotEmpty() || sub.isNotEmpty()) {
+                return DynamicCommonCard(
+                    title = title.ifBlank { sub },
+                    subtitle = if (title.isNotBlank()) sub else "",
+                    cover = Formatters.normalizeImageUrl(c.cover),
+                    badge = badge,
+                    jumpUrl = jump,
+                    kind = classifyCommonCardKind(subType = c.subType, badge = badge, jumpUrl = jump, title = title),
+                )
+            }
+        }
+        add?.ugc?.let { u ->
+            val title = u.title.trim()
+            val jump = normalizeJumpUrl(u.jumpUrl).ifBlank {
+                if (u.bvid.isNotBlank()) "https://www.bilibili.com/video/${u.bvid}" else ""
+            }
+            if (title.isNotEmpty()) {
+                return DynamicCommonCard(
+                    title = title,
+                    subtitle = u.descSecond.trim(),
+                    cover = Formatters.normalizeImageUrl(u.cover),
+                    badge = u.headText.trim(),
+                    jumpUrl = jump,
+                    kind = DynamicCommonCardKind.VIDEO,
+                )
+            }
+        }
+        add?.reserve?.let { r ->
+            val title = r.title.trim()
+            val desc1 = r.desc1?.text?.trim().orEmpty()
+            val desc2 = r.desc2?.text?.trim().orEmpty()
+            val sub = listOfNotNull(
+                desc1.takeIf { it.isNotEmpty() },
+                desc2.takeIf { it.isNotEmpty() },
+            ).joinToString(" · ")
+            if (title.isNotEmpty()) {
+                val btn = r.button
+                val buttonJumpUrl = normalizeJumpUrl(btn?.jumpUrl.orEmpty())
+                val resolvedJumpUrl = normalizeJumpUrl(r.jumpUrl).ifBlank { buttonJumpUrl }
+                val isReserved = btn?.status == 2
+                val activeStyle = if (isReserved) btn?.check else btn?.uncheck
+                val disabled = btn?.disable == 1 || activeStyle?.disable == 1
+                val disabledToast = activeStyle?.toast?.trim().orEmpty()
+                return DynamicCommonCard(
+                    title = title,
+                    subtitle = sub,
+                    badge = "预约",
+                    jumpUrl = resolvedJumpUrl,
+                    kind = DynamicCommonCardKind.RESERVE,
+                    reserve = DynamicReserveInfo(
+                        reserveId = r.rid,
+                        dynamicId = dynamicId,
+                        state = r.state,
+                        reserveTotal = r.reserveTotal,
+                        desc1 = desc1,
+                        desc2 = desc2,
+                        buttonType = btn?.type ?: 0,
+                        buttonStatus = btn?.status ?: 0,
+                        checkText = btn?.check?.text?.trim()?.takeIf { it.isNotEmpty() } ?: "已预约",
+                        uncheckText = btn?.uncheck?.text?.trim()?.takeIf { it.isNotEmpty() } ?: "预约",
+                        jumpText = btn?.jumpStyle?.text?.trim().orEmpty(),
+                        jumpUrl = buttonJumpUrl,
+                        disabled = disabled,
+                        disabledToast = disabledToast,
+                    ),
+                )
+            }
+        }
+        return null
+    }
+
+    private fun classifyCommonCardKind(
+        subType: String = "",
+        badge: String = "",
+        jumpUrl: String = "",
+        title: String = "",
+    ): DynamicCommonCardKind {
+        val sub = subType.trim().lowercase()
+        val tag = badge.trim().lowercase()
+        val url = jumpUrl.trim().lowercase()
+        val text = title.trim().lowercase()
+        return when {
+            sub == "game" ||
+                "游戏" in tag ||
+                "biligame.com" in url ||
+                "game.bilibili.com" in url ||
+                "game_center" in url ||
+                url.startsWith("bilibili://game") -> DynamicCommonCardKind.GAME
+
+            sub == "ogv" -> DynamicCommonCardKind.PGC
+
+            sub == "activity" ||
+                ACTIVITY_TAGS.any { it in tag } ||
+                "/blackboard/" in url ||
+                "activity" in url ||
+                "mall.bilibili.com/act" in url ||
+                url.startsWith("bilibili://activity") -> DynamicCommonCardKind.ACTIVITY
+
+            "预约" in tag || ("预约" in text && "reserve" in url) -> DynamicCommonCardKind.RESERVE
+
+            else -> DynamicCommonCardKind.OTHER
+        }
+    }
+
+    private fun normalizeJumpUrl(raw: String): String {
+        val trimmed = raw.trim()
+        return when {
+            trimmed.isEmpty() -> ""
+            trimmed.startsWith("//") -> "https:$trimmed"
+            else -> trimmed
+        }
+    }
+
     private fun DynamicMajor.toLiveCard(authorMid: Long): DynamicLiveCard? {
         val info = live ?: liveRcmd?.content
             ?.takeIf { it.isNotBlank() }
@@ -619,6 +859,7 @@ class DynamicRepository(
     private companion object {
         const val MAJOR_TYPE_OPUS = "MAJOR_TYPE_OPUS"
         const val AUTHOR_TYPE_NORMAL = "AUTHOR_TYPE_NORMAL"
+        val ACTIVITY_TAGS = listOf("活动", "赛事", "专题", "抽奖", "会场")
         val BVID_REGEX = Regex("BV[0-9A-Za-z]{10}")
         val AID_REGEX = Regex("/video/av(\\d+)", RegexOption.IGNORE_CASE)
 

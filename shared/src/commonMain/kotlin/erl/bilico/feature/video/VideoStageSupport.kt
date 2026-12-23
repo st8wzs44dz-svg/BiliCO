@@ -566,7 +566,7 @@ internal fun rememberStageVideoBackdrop(
     // Android 上 TextureView 直接参与硬件 Canvas 合成，原生 rememberLayerBackdrop() 即可实时采集视频画面，
     // 无需每 250ms 触发 textureView.bitmap 同步读回或叠加 DstOver 黑底。
     if (!useEdgeSwipeBackOverlay) {
-        return rememberLayerBackdrop()
+        return rememberLayerBackdrop(backgroundColor = Color.Black)
     }
     var frame by remember(player) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(player, active, isPlaying) {

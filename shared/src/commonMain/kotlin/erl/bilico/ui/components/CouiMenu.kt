@@ -160,6 +160,15 @@ private fun rememberSelectedScrollModifier(
             for (attempt in 0 until 5) {
                 delay(if (attempt == 0) 90L else 60L)
                 withFrameNanos { }
+                val current = selectedCoords
+                if (current != null && current.isAttached) {
+                    val scaledHeight = (current.localToWindow(Offset(0f, selectedSize.height.toFloat())) -
+                        current.localToWindow(Offset.Zero)).y
+                    if (scaledHeight > 0f && current.boundsInWindow().height >= scaledHeight - 1f) {
+                        scrolledForOpen = true
+                        break
+                    }
+                }
                 requester.bringIntoView(target)
                 withFrameNanos { }
                 val coords = selectedCoords
@@ -250,6 +259,7 @@ internal fun CouiPopupMenu(
     if (show) mounted = true
     if (!mounted) return
 
+    val positionProvider = rememberRailAwarePopupPositionProvider()
     val hasSubmenus = remember(items) { items.any { !it.children.isNullOrEmpty() } }
     if (hasSubmenus) {
         val entries = remember(items) { buildGroupedEntries(items) }
@@ -258,6 +268,7 @@ internal fun CouiPopupMenu(
             entries = entries,
             onDismissRequest = onDismiss,
             onDismissFinished = { if (!show) mounted = false },
+            popupPositionProvider = positionProvider,
             alignment = PopupPositionProvider.Align.End,
             maxHeight = maxHeight,
         )
@@ -269,6 +280,7 @@ internal fun CouiPopupMenu(
         onDismissRequest = onDismiss,
         onDismissFinished = { if (!show) mounted = false },
         maxHeight = maxHeight,
+        popupPositionProvider = positionProvider,
         preciseClickState = preciseClickState,
     ) {
         val dismiss = LocalDismissState.current

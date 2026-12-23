@@ -6,6 +6,9 @@ import androidx.compose.ui.unit.Dp
 /** ExoPlayer 原生支持 AV1 DASH；iOS AVPlayer 解码 av01 DASH 会出现 0x0 黑屏。 */
 expect val platformSupportsAv1Dash: Boolean
 
+/** 设备是否具备杜比视界（video/dolby-vision）硬件解码能力。 */
+expect val platformSupportsDolbyVision: Boolean
+
 /** Android HDR 播放使用 SurfaceView 挖洞合成，转场与弹窗模糊期间需要标记保护。 */
 expect val platformNeedsSurfaceViewGuard: Boolean
 
@@ -51,3 +54,6 @@ expect fun transliterateToSimplified(text: String): String
 
 /** 单个汉字转不带声调的拼音并保留 ü（Android API 29+ 走 ICU Transliterator）。 */
 expect fun hanCharToPinyin(ch: Char): String
+
+/** 当前机型是否为 iPhone Duo。 */
+expect fun isIPhoneDuoDevice(): Boolean

@@ -2,6 +2,8 @@ package erl.bilico.feature.dynamic
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -32,9 +35,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import erl.bilico.platform.LocalPlatformContext
 import erl.bilico.platform.quantizeCoverWidthPx
 import androidx.compose.ui.platform.LocalDensity
@@ -44,14 +50,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import erl.bilico.data.model.DynamicHotReply
 import erl.bilico.data.model.DynamicImage
 import erl.bilico.data.model.DynamicItemUi
 import erl.bilico.data.model.DynamicKind
 import erl.bilico.data.model.DynamicVideoCard
+import erl.bilico.data.settings.DynamicCardDisplaySettings
 import erl.bilico.data.util.Formatters
 import erl.bilico.data.util.VideoAspectCache
+import erl.bilico.di.LocalAppContainer
+import erl.bilico.player.InlinePreviewSurface
 import erl.bilico.ui.components.PortraitVideoCoverBadge
+import erl.bilico.ui.components.VolumeIcon
+import kotlinx.coroutines.flow.MutableStateFlow
 import erl.bilico.feature.comment.LikeFilledIcon
 import erl.bilico.feature.comment.LikeOutlineIcon
 import erl.bilico.ui.ExpandOrigin
@@ -77,6 +89,7 @@ import io.github.suqi8.coui.kmp.icon.line.Comment
 import io.github.suqi8.coui.kmp.theme.COUITheme
 
 private val ForwardCardShape = SquircleShape(10.dp)
+private val DefaultDynamicCardSettingsFlow = MutableStateFlow(DynamicCardDisplaySettings())
 
 @Composable
 internal fun DynamicCard(
@@ -98,6 +111,9 @@ internal fun DynamicCard(
 ) {
     val isDark = COUITheme.colorScheme.background.luminance() < 0.5f
     val linkBlue = hyperlinkColor()
+    val dynamicCardSettings by (LocalAppContainer.current?.settings?.dynamicCards?.state ?: DefaultDynamicCardSettingsFlow)
+        .collectAsStateWithLifecycle()
+    val visibleCommonCard = item.commonCard?.takeIf { dynamicCardSettings.shouldShow(it.kind) }
     val video = item.video
     val live = item.live
     val cardCornerRadius = COUITheme.dimens.card.cornerRadius
@@ -207,12 +223,20 @@ internal fun DynamicCard(
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
+        if (visibleCommonCard != null && item.images.isEmpty()) {
+            DynamicCommonCardView(
+                card = visibleCommonCard,
+                dynamicId = item.dynamicId,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
 
         val forward = item.forward
         when {
             live != null -> DynamicLiveCardView(
                 live = live,
                 onOpenLive = onOpenLive,
+                focusKey = if (!isDetail && live.living && live.roomId > 0L) "${item.id}:live:${live.roomId}" else null,
                 modifier = Modifier.padding(top = 8.dp),
             )
 
@@ -225,6 +249,7 @@ internal fun DynamicCard(
                 externalOrigin = cardOrigin,
                 rowScrollState = rowScrollState,
                 rowKey = rowKey,
+                focusKey = if (!isDetail && locked == null) "${item.id}:${video.bvid}" else null,
             )
 
             forward != null -> ForwardBox(
@@ -232,22 +257,33 @@ internal fun DynamicCard(
                 isDark = isDark,
                 linkBlue = linkBlue,
                 isDetail = isDetail,
+                dynamicCardSettings = dynamicCardSettings,
                 onOpenUser = onOpenUser,
                 onOpenVideo = onOpenVideo,
                 onOpenImage = onOpenImage,
                 onOpenDynamic = onOpenDynamic,
                 rowScrollState = rowScrollState,
                 rowKey = rowKey,
+                focusKeyPrefix = if (!isDetail) "${item.id}:fwd" else null,
                 modifier = Modifier.padding(top = 8.dp),
             )
 
             pendingImages -> OpusImagePlaceholder(modifier = Modifier.padding(top = 8.dp))
 
-            item.images.isNotEmpty() -> DynamicImageGrid(
-                images = item.images,
-                onOpenImage = onOpenImage,
-                modifier = Modifier.padding(top = 8.dp),
-            )
+            item.images.isNotEmpty() -> Column {
+                DynamicImageGrid(
+                    images = item.images,
+                    onOpenImage = onOpenImage,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                visibleCommonCard?.let { commonCard ->
+                    DynamicCommonCardView(
+                        card = commonCard,
+                        dynamicId = item.dynamicId,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
 
             item.kind == DynamicKind.UNSUPPORTED -> Text(
                 text = "暂不支持的动态类型",
@@ -386,7 +422,23 @@ private fun DynamicVideoCardView(
     externalOrigin: ExpandOrigin? = null,
     rowScrollState: RowScrollState? = null,
     rowKey: Any? = null,
+    focusKey: String? = null,
 ) {
+    val autoPlay = LocalDynamicInlineAutoPlay.current
+    val trackAutoPlay = autoPlay != null && !focusKey.isNullOrBlank()
+    val isFocusedVideo = trackAutoPlay && autoPlay.activeKey == focusKey
+    val showInlineVideo = isFocusedVideo && autoPlay.firstFrameReady
+    val inlinePlayer = if (isFocusedVideo) autoPlay.player else null
+    val videoAlpha by animateFloatAsState(
+        targetValue = if (showInlineVideo) 1f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "inlineVideoAlpha",
+    )
+    if (trackAutoPlay) {
+        DisposableEffect(autoPlay, focusKey) {
+            onDispose { autoPlay.unregisterCandidate(focusKey) }
+        }
+    }
     val density = LocalDensity.current
     val contentWidth = cardContentWidthDp()
     val widthPx = remember(density, contentWidth) {
@@ -420,6 +472,15 @@ private fun DynamicVideoCardView(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
+                .then(
+                    if (trackAutoPlay) {
+                        Modifier.onGloballyPositioned { coords ->
+                            autoPlay.registerVideoCandidate(focusKey, video.bvid, coords.boundsInRoot())
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
                 .clip(SquircleShape(10.dp)),
         ) {
             LoadingImage(
@@ -427,15 +488,49 @@ private fun DynamicVideoCardView(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
+            if (inlinePlayer != null) {
+                InlinePreviewSurface(
+                    player = inlinePlayer,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = videoAlpha },
+                )
+            }
             PortraitVideoCoverBadge(
                 isPortrait = VideoAspectCache.isPortrait(video.bvid, video.aspect),
                 edgePadding = 6.dp,
                 iconSize = 13.dp,
                 cornerRadius = 5.dp,
             )
-            if (video.durationText.isNotBlank()) {
+            if (showInlineVideo) {
+                val muted = autoPlay.muted
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x99000000))
+                        .clickable(onClick = autoPlay::toggleMute)
+                        .semantics { contentDescription = if (muted) "取消静音" else "静音" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (muted) InlineVolumeMuteIcon else VolumeIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = Color.White,
+                    )
+                }
+            }
+            val durationLabel = if (showInlineVideo && autoPlay.remainingText.isNotBlank()) {
+                autoPlay.remainingText
+            } else {
+                video.durationText
+            }
+            if (durationLabel.isNotBlank()) {
                 Text(
-                    text = video.durationText,
+                    text = durationLabel,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(6.dp)
@@ -445,6 +540,23 @@ private fun DynamicVideoCardView(
                     fontSize = 11.sp,
                     color = Color.White,
                 )
+            }
+            if (showInlineVideo) {
+                val fraction = autoPlay.progress.coerceIn(0f, 1f)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(Color(0x40FFFFFF)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction)
+                            .height(2.dp)
+                            .background(Color.White),
+                    )
+                }
             }
         }
         if (showTitle && video.title.isNotBlank()) {
@@ -467,14 +579,17 @@ private fun ForwardBox(
     isDark: Boolean,
     linkBlue: Color,
     isDetail: Boolean,
+    dynamicCardSettings: DynamicCardDisplaySettings,
     onOpenUser: (Long) -> Unit,
     onOpenVideo: (String, ExpandOrigin?) -> Unit,
     onOpenImage: (List<DynamicImage>, Int) -> Unit,
     onOpenDynamic: (DynamicItemUi, ExpandOrigin?) -> Unit,
     rowScrollState: RowScrollState? = null,
     rowKey: Any? = null,
+    focusKeyPrefix: String? = null,
     modifier: Modifier = Modifier,
 ) {
+    val visibleCommonCard = item.commonCard?.takeIf { dynamicCardSettings.shouldShow(it.kind) }
     val bgColor = if (isDark) Color(0xFF2B2D31) else Color(0xFFF2F3F5)
     val borderColor = if (isDark) Color(0xFF3A3D42) else Color(0x14000000)
     val topBar = LocalTopBarBounds.current
@@ -556,6 +671,13 @@ private fun ForwardBox(
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
+        if (visibleCommonCard != null && item.images.isEmpty()) {
+            DynamicCommonCardView(
+                card = visibleCommonCard,
+                dynamicId = item.dynamicId,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
         val video = item.video
         when {
             video != null -> DynamicVideoCardView(
@@ -566,13 +688,24 @@ private fun ForwardBox(
                     !isDuplicateVideoTitle(item.content, video.title),
                 rowScrollState = rowScrollState,
                 rowKey = rowKey,
+                focusKey = focusKeyPrefix?.let { "$it:${video.bvid}" },
             )
 
-            item.images.isNotEmpty() -> DynamicImageGrid(
-                images = item.images.take(9),
-                onOpenImage = onOpenImage,
-                modifier = Modifier.padding(top = 8.dp),
-            )
+            item.images.isNotEmpty() -> Column {
+                val images = item.images.take(9)
+                DynamicImageGrid(
+                    images = images,
+                    onOpenImage = onOpenImage,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                visibleCommonCard?.let { commonCard ->
+                    DynamicCommonCardView(
+                        card = commonCard,
+                        dynamicId = item.dynamicId,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
         }
     }
 }
