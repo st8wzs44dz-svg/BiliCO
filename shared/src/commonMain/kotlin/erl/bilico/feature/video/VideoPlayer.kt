@@ -283,7 +283,9 @@ internal fun VideoPlayer(
         }
     }
 
-    val captureMenuBackdrop = BlurEffectsEnabled && fullscreen && !hdrVideo
+    val preferSurfaceView = container?.settings?.preferSurfaceView?.collectAsStateWithLifecycle()?.value ?: false
+    val usesSurfaceView = hdrVideo || preferSurfaceView
+    val captureMenuBackdrop = BlurEffectsEnabled && fullscreen && !usesSurfaceView
     val menuBackdropActive = captureMenuBackdrop && (
         activeMenu != PlayerPopupMenu.NONE ||
             statsVisible ||
@@ -318,7 +320,6 @@ internal fun VideoPlayer(
         selectedKey = selectedSubtitleKey,
         onSelectSubtitle = { onSelectSubtitle(it); activeMenu = PlayerPopupMenu.NONE },
     )
-    val preferSurfaceView = container?.settings?.preferSurfaceView?.collectAsStateWithLifecycle()?.value ?: false
     val superResolutionMenuItems = remember(superResolution) {
         SuperResolutionMode.entries.map { mode ->
             CouiMenuItem(
@@ -334,7 +335,7 @@ internal fun VideoPlayer(
     val stageOpaquePlayer = LocalStageOpaquePlayer.current
     val stageVideoAspect = LocalStageVideoAspect.current
     val stageModifier = if (stageOpaquePlayer && stagePlayerVisible) modifier.background(Color.Black) else modifier
-    RegisterSurfaceViewEntry(hdrVideo || preferSurfaceView)
+    RegisterSurfaceViewEntry(surfaceView = usesSurfaceView, hdrVideo = hdrVideo)
 
     Box(stageModifier.onGloballyPositioned { stageCoordsRef[0] = it }) {
         Box(
@@ -352,7 +353,6 @@ internal fun VideoPlayer(
                         resizeMode = VideoResizeMode.FIT,
                         preferSurfaceView = preferSurfaceView,
                         hdrVideo = hdrVideo,
-                        fullscreen = fullscreen,
                         modifier = Modifier
                             .fitVideoSurfaceAspect(stageVideoAspect)
                             .graphicsLayer {
@@ -369,20 +369,6 @@ internal fun VideoPlayer(
                     Modifier
                         .fillMaxSize()
                         .background(if (stagePlayerVisible && stageOpaquePlayer) Color.Black else Color.Transparent),
-                )
-            }
-
-            val brightnessController = LocalPlayerBrightnessController.current
-            val videoDimAlpha = if (isTop && !inPipMode && !minimized && !audioOnly) {
-                brightnessController?.videoDimAlpha ?: 0f
-            } else {
-                0f
-            }
-            if (videoDimAlpha > 0.004f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = videoDimAlpha)),
                 )
             }
 
@@ -626,7 +612,7 @@ internal fun VideoPlayer(
         if (fullscreen) {
             PlayerStagePopupMenus(
                 activeMenu = activeMenu, lastBottomMenu = lastBottomMenu,
-                onDismiss = { activeMenu = PlayerPopupMenu.NONE }, hdrVideo = hdrVideo,
+                onDismiss = { activeMenu = PlayerPopupMenu.NONE }, hdrVideo = usesSurfaceView,
                 menuBackdrop = menuBackdrop, horizontalBarPad = horizontalBarPad,
                 portraitFullscreen = portraitFullscreen, portraitTopPad = portraitTopPad,
                 onHideControls = { controlsVisible = false }, playbackEndMode = playbackEndMode,
@@ -656,7 +642,7 @@ internal fun VideoPlayer(
             DanmakuActionToolbar(activeHit, danmakuActions, { selectedDanmaku = null }, Modifier.fillMaxSize())
         }
 
-        CompositionLocalProvider(LocalBackdrop provides if (BlurEffectsEnabled && fullscreen && !hdrVideo) menuBackdrop else null) {
+        CompositionLocalProvider(LocalBackdrop provides if (BlurEffectsEnabled && fullscreen && !usesSurfaceView) menuBackdrop else null) {
             PlayerStageDialogs(
                 player = player, source = source, fullscreen = fullscreen,
                 portraitFullscreen = portraitFullscreen,

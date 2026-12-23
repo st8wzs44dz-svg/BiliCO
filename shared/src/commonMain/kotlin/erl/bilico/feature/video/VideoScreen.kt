@@ -571,9 +571,10 @@ fun VideoScreen(
     }
 
     val barBackdrops = rememberVideoBarBackdrops(pageContainerColor())
-    // HDR 档位必须走 SurfaceView；开启「省电渲染」时普通 SDR 视频同样优先使用 SurfaceView（复用替身帧转场）。
+    // HDR 档位必须走 SurfaceView；开启「省电渲染」时普通 SDR 视频同样优先使用 SurfaceView（复用替身帧转场），但不得触发窗口 HDR 色域。
     val preferSurfaceView by container.settings.preferSurfaceView.collectAsStateWithLifecycle()
-    val hdrSurface = state.source?.isHdr == true || preferSurfaceView
+    val isHdrVideo = state.source?.isHdr == true
+    val useSurfaceView = isHdrVideo || preferSurfaceView
 
     val detailAid = state.detail?.aid ?: 0L
     val openSponsor = if (state.selectedCid > 0L) ({ sponsorSubmitVisible = true }) else null
@@ -755,7 +756,7 @@ fun VideoScreen(
         videoAspect = effectiveVideoAspect,
         portraitResizable = true,
         playing = playIntent,
-        surfaceViewPlayer = hdrSurface,
+        surfaceViewPlayer = useSurfaceView,
         screenLocked = screenLocked,
         onScreenLockedChange = onScreenLockedChange,
         freezeDetailHeight = true,
@@ -789,7 +790,7 @@ fun VideoScreen(
                     isBuffering = isBuffering,
                     playerError = playerError,
                     message = message,
-                    hdrVideo = hdrSurface,
+                    hdrVideo = isHdrVideo,
                     audioOnly = audioOnly,
                     onToggleAudioOnly = {
                         val next = !audioOnly

@@ -95,7 +95,9 @@ internal fun BoxScope.VideoPlayerSlot(
 ) {
     val context = LocalPlatformContext.current
     val scope = rememberCoroutineScope()
-    val captureStageBackdrop = BlurEffectsEnabled && fullscreen && !hdrVideo
+    val preferSurfaceView by container.settings.preferSurfaceView.collectAsStateWithLifecycle()
+    val usesSurfaceView = hdrVideo || preferSurfaceView
+    val captureStageBackdrop = BlurEffectsEnabled && fullscreen && !usesSurfaceView
     val stageBackdropActive = captureStageBackdrop && (
         danmakuSettingsDialogVisible ||
             sponsorSubmitDialog != null ||
@@ -306,7 +308,7 @@ internal fun BoxScope.VideoPlayerSlot(
     if (fullscreen) {
         VideoMessageToast(message = message, inPipMode = inPipMode, inFullscreen = true)
         CompositionLocalProvider(
-            LocalBackdrop provides if (BlurEffectsEnabled && !hdrVideo) stageBackdrop else null,
+            LocalBackdrop provides if (BlurEffectsEnabled && !usesSurfaceView) stageBackdrop else null,
         ) {
             VideoScreenDialogs(
                 coinDialogVisible = false,

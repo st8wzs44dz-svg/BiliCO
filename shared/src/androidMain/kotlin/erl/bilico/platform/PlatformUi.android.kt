@@ -165,7 +165,12 @@ actual fun keepScreenOn(context: PlatformContext, enabled: Boolean) {
 }
 
 actual fun readScreenBrightness(): Float {
-    val ctx = AndroidPlatformBridge.currentActivity()
+    val activity = AndroidPlatformBridge.currentActivity()
+    val windowValue = activity?.window?.attributes?.screenBrightness ?: -1f
+    if (windowValue in 0.01f..1f) {
+        return windowValue.coerceIn(0.02f, 1f)
+    }
+    val ctx = activity
         ?: runCatching { AndroidPlatformBridge.requireAppContext() }.getOrNull()
         ?: return 0.5f
     val resolver = ctx.contentResolver

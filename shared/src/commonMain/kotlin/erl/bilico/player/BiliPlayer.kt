@@ -98,7 +98,6 @@ expect fun BiliPlayerSurface(
     modifier: Modifier = Modifier,
     preferSurfaceView: Boolean = false,
     hdrVideo: Boolean = false,
-    fullscreen: Boolean = false,
 )
 
 expect fun setPlatformDecoderMode(mode: Int)

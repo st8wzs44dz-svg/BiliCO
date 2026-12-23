@@ -117,7 +117,6 @@ internal fun PlayerGestureLayer(
     val currentFullscreen by rememberUpdatedState(fullscreen)
     val currentHapticEnabled by rememberUpdatedState(hapticEnabled)
     val currentVolBrightEnabled by rememberUpdatedState(volumeBrightnessEnabled)
-    val currentBrightnessController by rememberUpdatedState(LocalPlayerBrightnessController.current)
     val currentStep by rememberUpdatedState(stepSettings.effective)
     val currentHintEnabled by rememberUpdatedState(fullscreenHintEnabled)
     val currentOnTap by rememberUpdatedState(onTap)
@@ -308,8 +307,7 @@ internal fun PlayerGestureLayer(
                                                 if (!currentVolBrightEnabled) {
                                                     DragMode.NONE
                                                 } else {
-                                                    startBrightness = currentBrightnessController?.beginGesture()
-                                                        ?: readScreenBrightness().coerceIn(0.02f, 1f)
+                                                    startBrightness = readScreenBrightness().coerceIn(0.02f, 1f)
                                                     levelFraction = startBrightness
                                                     lastStep = -1
                                                     DragMode.BRIGHTNESS
@@ -365,12 +363,7 @@ internal fun PlayerGestureLayer(
                                     val next = (startBrightness - (totalDy - baseDy) / (height * currentStep.brightnessPercent / 100f))
                                         .coerceIn(0.02f, 1f)
                                     levelFraction = next
-                                    val controller = currentBrightnessController
-                                    if (controller != null) {
-                                        controller.updateTarget(next)
-                                    } else {
-                                        writeScreenBrightness(next)
-                                    }
+                                    writeScreenBrightness(next)
                                     val step = (next * BrightnessSteps).roundToInt()
                                     if (step != lastStep) {
                                         lastStep = step

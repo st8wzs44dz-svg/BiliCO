@@ -782,7 +782,6 @@ actual fun BiliPlayerSurface(
     modifier: Modifier,
     preferSurfaceView: Boolean,
     hdrVideo: Boolean,
-    fullscreen: Boolean,
 ) {
     val alphaProvider = LocalPlayerSurfaceAlpha.current
     val isTop = LocalRouteIsTop.current
@@ -801,10 +800,10 @@ actual fun BiliPlayerSurface(
             window.colorMode = ActivityInfo.COLOR_MODE_HDR
         }
         onDispose {
-            val anotherTopHasSurface = nav?.stack?.lastOrNull { !it.exiting }
-                ?.let { it !== navEntry && it.hasSurfaceView } == true
+            val anotherTopHasHdr = nav?.stack?.lastOrNull { !it.exiting }
+                ?.let { it !== navEntry && it.hasHdrSurface } == true
             val currentWindow = AndroidPlatformBridge.currentActivity()?.window
-            if (windowHdrActive && !anotherTopHasSurface && currentWindow != null &&
+            if (windowHdrActive && !anotherTopHasHdr && currentWindow != null &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 currentWindow.colorMode != ActivityInfo.COLOR_MODE_DEFAULT
             ) {
@@ -871,9 +870,6 @@ actual fun BiliPlayerSurface(
                         )
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                             requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
-                            if (hdrVideo) {
-                                setDesiredHdrHeadroom(if (fullscreen) 0f else 1.5f)
-                            }
                         }
                     }
                 } else {
@@ -942,10 +938,6 @@ actual fun BiliPlayerSurface(
                 views.surfaceView?.visibility = if (alpha <= 0.001f) View.INVISIBLE else View.VISIBLE
                 views.fallbackView.alpha = alpha
                 views.blackCoverView.alpha = alpha
-                // Android 15+：竖屏看评论时温和约束 HDR 峰值余量避免系统把下方评论区压暗发灰，全屏再释放原生峰值。
-                if (hdrVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                    views.surfaceView?.setDesiredHdrHeadroom(if (fullscreen) 0f else 1.5f)
-                }
             },
             onRelease = { container ->
                 val views = container.tag as SurfaceViews

@@ -389,7 +389,8 @@ fun PgcScreen(
         commentListState.scrollToItem(0)
     }
 
-    val hdrSurface = state.source?.isHdr == true || preferSurfaceView
+    val isHdrVideo = state.source?.isHdr == true
+    val useSurfaceView = isHdrVideo || preferSurfaceView
 
     VideoFullscreenStage(
         fullscreen = fullscreen,
@@ -400,7 +401,7 @@ fun PgcScreen(
         videoAspect = effectiveVideoAspect,
         portraitResizable = true,
         playing = isPlaying || isBuffering,
-        surfaceViewPlayer = hdrSurface,
+        surfaceViewPlayer = useSurfaceView,
         detailBackground = BangumiCinemaBackground,
         screenLocked = screenLocked,
         onScreenLockedChange = onScreenLockedChange,
@@ -413,7 +414,7 @@ fun PgcScreen(
             list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0
         },
         playerContent = {
-            val captureStageBackdrop = BlurEffectsEnabled && fullscreen && !hdrSurface
+            val captureStageBackdrop = BlurEffectsEnabled && fullscreen && !useSurfaceView
             val stageBackdropActive = captureStageBackdrop && (
                 danmakuSettingsDialogVisible || castDialogVisible || downloadDialogVisible
                 )
@@ -434,7 +435,7 @@ fun PgcScreen(
                 errorMessage = state.playbackError ?: playerError,
                 qualityLabel = state.qualityLabel(),
                 source = state.source,
-                hdrVideo = hdrSurface,
+                hdrVideo = isHdrVideo,
                 speed = speed,
                 fullscreen = fullscreen,
                 portraitFullscreen = fullscreen && fsController.portraitStage,
@@ -530,7 +531,7 @@ fun PgcScreen(
             if (fullscreen) {
                 VideoMessageToast(message = message, inPipMode = inPipMode, inFullscreen = true)
                 CompositionLocalProvider(
-                    LocalBackdrop provides if (BlurEffectsEnabled && !hdrSurface) stageBackdrop else null,
+                    LocalBackdrop provides if (BlurEffectsEnabled && !useSurfaceView) stageBackdrop else null,
                 ) {
                     RenderPgcDialogs(inlineInStage = true)
                 }

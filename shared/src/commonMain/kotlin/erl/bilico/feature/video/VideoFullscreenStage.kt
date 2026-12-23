@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -50,7 +49,6 @@ import erl.bilico.di.LocalAppContainer
 import erl.bilico.platform.LocalPlatformContext
 import erl.bilico.platform.LocalScreenConfig
 import erl.bilico.platform.useNativeFullscreenRotation
-import erl.bilico.platform.writeScreenBrightness
 import erl.bilico.platform.PlatformOrientation
 import erl.bilico.platform.WideScreenMinWidthDp
 import erl.bilico.platform.currentWindowLandscapeOrientation
@@ -207,25 +205,6 @@ internal fun VideoFullscreenStage(
     val nav = LocalNavState.current
     val navEntry = LocalNavEntry.current
     val currentFullscreen by rememberUpdatedState(fullscreen)
-    val brightnessController = remember { PlayerBrightnessController() }
-    val playerCollapsed by remember(portraitResizable, windowLandscape, minSlotPx, barFadePx) {
-        derivedStateOf { !windowLandscape && portraitResizable && collapseAlpha() >= 0.95f }
-    }
-    val brightnessOwnerActive = isTop &&
-        !inPipMode &&
-        navEntry?.exiting != true &&
-        navEntry?.previewing != true &&
-        !playerCollapsed
-    LaunchedEffect(brightnessOwnerActive, brightnessController.windowOverrideBrightness) {
-        if (brightnessOwnerActive) {
-            writeScreenBrightness(brightnessController.windowOverrideBrightness ?: -1f)
-        } else {
-            writeScreenBrightness(-1f)
-        }
-    }
-    DisposableEffect(Unit) {
-        onDispose { writeScreenBrightness(-1f) }
-    }
     var stageBarsVisible by remember { mutableStateOf(true) }
     CouiSystemBarsEffect(
         darkStatusBarIcons = false,
@@ -567,14 +546,6 @@ internal fun VideoFullscreenStage(
                         if (splitLandscape) {
                             drawRect(pageSurface)
                             drawContent()
-                            val compAlpha = if (brightnessOwnerActive) {
-                                brightnessController.detailCompensationAlpha
-                            } else {
-                                0f
-                            }
-                            if (compAlpha > 0.004f) {
-                                drawRect(Color.Black.copy(alpha = compAlpha))
-                            }
                             drawRect(
                                 color = splitDividerColor,
                                 topLeft = Offset.Zero,
@@ -600,25 +571,14 @@ internal fun VideoFullscreenStage(
                             } else {
                                 0f
                             }
-                            val compAlpha = if (brightnessOwnerActive) {
-                                brightnessController.detailCompensationAlpha
-                            } else {
-                                0f
-                            }
                             if (hideTop > 0f) {
                                 clipRect(left = 0f, top = hideTop, right = size.width, bottom = size.height) {
                                     drawRect(pageSurface)
                                     this@drawWithContent.drawContent()
-                                    if (compAlpha > 0.004f) {
-                                        drawRect(Color.Black.copy(alpha = compAlpha))
-                                    }
                                 }
                             } else {
                                 drawRect(pageSurface)
                                 drawContent()
-                                if (compAlpha > 0.004f) {
-                                    drawRect(Color.Black.copy(alpha = compAlpha))
-                                }
                             }
                         }
                     },
@@ -797,7 +757,6 @@ internal fun VideoFullscreenStage(
                         LocalPlayerSurfaceAlpha provides playerAlphaProvider,
                         LocalStageReturnHome provides returnHome,
                         LocalStageScreenLockObserver provides currentOnScreenLockedChange,
-                        LocalPlayerBrightnessController provides brightnessController,
                         LocalStageSplitLandscape provides splitLandscape,
                         LocalStageSplitHasBelowContent provides (splitLandscape && splitBelowContent != null && !fullscreen && landscapeExpand.value < 0.5f),
                     ) {
