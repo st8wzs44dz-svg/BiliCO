@@ -192,6 +192,91 @@ data class DynamicContent(
 data class DynamicAdditional(
     val type: String = "",
     val vote: DynamicAdditionalVote? = null,
+    val common: DynamicAdditionalCommon? = null,
+    val ugc: DynamicAdditionalUgc? = null,
+    val reserve: DynamicAdditionalReserve? = null,
+)
+
+@Serializable
+data class DynamicAdditionalCommon(
+    @SerialName("sub_type") val subType: String = "",
+    val title: String = "",
+    val desc1: String = "",
+    val desc2: String = "",
+    val cover: String = "",
+    @SerialName("head_text") val headText: String = "",
+    @SerialName("jump_url") val jumpUrl: String = "",
+    val button: DynamicAdditionalButton? = null,
+)
+
+@Serializable
+data class DynamicAdditionalUgc(
+    val title: String = "",
+    val cover: String = "",
+    @SerialName("desc_second") val descSecond: String = "",
+    val duration: String = "",
+    @SerialName("head_text") val headText: String = "",
+    @SerialName("jump_url") val jumpUrl: String = "",
+    val bvid: String = "",
+)
+
+@Serializable
+data class DynamicAdditionalReserve(
+    @Serializable(with = FlexibleLongSerializer::class)
+    val rid: Long = 0L,
+    val title: String = "",
+    @Serializable(with = FlexibleIntSerializer::class)
+    val state: Int = 0,
+    @Serializable(with = FlexibleIntSerializer::class)
+    val stype: Int = 0,
+    @SerialName("reserve_total")
+    @Serializable(with = FlexibleLongSerializer::class)
+    val reserveTotal: Long = 0L,
+    val desc1: DynamicAdditionalText? = null,
+    val desc2: DynamicAdditionalText? = null,
+    @SerialName("jump_url") val jumpUrl: String = "",
+    val button: DynamicAdditionalButton? = null,
+)
+
+@Serializable
+data class DynamicAdditionalText(
+    val text: String = "",
+    val toast: String = "",
+    @Serializable(with = FlexibleIntSerializer::class)
+    val disable: Int = 0,
+)
+
+@Serializable
+data class DynamicAdditionalButton(
+    @Serializable(with = FlexibleIntSerializer::class)
+    val type: Int = 0,
+    @Serializable(with = FlexibleIntSerializer::class)
+    val status: Int = 0,
+    @Serializable(with = FlexibleIntSerializer::class)
+    val disable: Int = 0,
+    @SerialName("jump_url") val jumpUrl: String = "",
+    @SerialName("jump_style") val jumpStyle: DynamicAdditionalText? = null,
+    val check: DynamicAdditionalText? = null,
+    val uncheck: DynamicAdditionalText? = null,
+)
+
+@Serializable
+data class DynamicReserveClickResponse(
+    val code: Int = 0,
+    val message: String = "",
+    val data: DynamicReserveClickData? = null,
+)
+
+@Serializable
+data class DynamicReserveClickData(
+    @SerialName("final_btn_status")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val finalBtnStatus: Int = 0,
+    @SerialName("reserve_update")
+    @Serializable(with = FlexibleLongSerializer::class)
+    val reserveUpdate: Long = -1L,
+    @SerialName("desc_update") val descUpdate: String = "",
+    val toast: String = "",
 )
 
 @Serializable
@@ -303,6 +388,55 @@ data class DynamicMajor(
     val live: LiveMajor? = null,
     /** 开播动态的直播间信息塞在 content 里，是一段 JSON 文本。 */
     @SerialName("live_rcmd") val liveRcmd: LiveRcmdMajor? = null,
+    val common: DynamicCommonMajor? = null,
+    val pgc: DynamicPgcMajor? = null,
+    val courses: DynamicSimpleCardMajor? = null,
+    val music: DynamicSimpleCardMajor? = null,
+    val medialist: DynamicSimpleCardMajor? = null,
+    val applet: DynamicSimpleCardMajor? = null,
+)
+
+@Serializable
+data class DynamicBadge(
+    val text: String = "",
+)
+
+@Serializable
+data class DynamicCommonMajor(
+    val id: String = "",
+    @SerialName("biz_type")
+    @Serializable(with = FlexibleIntSerializer::class)
+    val bizType: Int = 0,
+    val title: String = "",
+    val desc: String = "",
+    val cover: String = "",
+    @SerialName("jump_url") val jumpUrl: String = "",
+    val badge: DynamicBadge? = null,
+)
+
+@Serializable
+data class DynamicPgcMajor(
+    @SerialName("season_id")
+    @Serializable(with = FlexibleLongSerializer::class)
+    val seasonId: Long = 0L,
+    @Serializable(with = FlexibleLongSerializer::class)
+    val epid: Long = 0L,
+    val title: String = "",
+    val cover: String = "",
+    @SerialName("jump_url") val jumpUrl: String = "",
+    val badge: DynamicBadge? = null,
+    val stat: ArchiveStat? = null,
+)
+
+@Serializable
+data class DynamicSimpleCardMajor(
+    val id: String = "",
+    val title: String = "",
+    @SerialName("sub_title") val subTitle: String = "",
+    val label: String = "",
+    val cover: String = "",
+    @SerialName("jump_url") val jumpUrl: String = "",
+    val badge: DynamicBadge? = null,
 )
 
 /** 开播动态：`live_rcmd.content` 解出来就是这一层。 */

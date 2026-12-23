@@ -1,12 +1,16 @@
 package erl.bilico.player
 
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.media.MediaCodecList
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
+import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
@@ -23,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.viewinterop.AndroidView
+import erl.bilico.platform.AndroidPlatformBridge
 import erl.bilico.ui.LocalNavEntry
 import erl.bilico.ui.LocalNavState
 import erl.bilico.ui.LocalRouteIsTop
@@ -107,6 +112,7 @@ private fun buildRenderersFactory(context: android.content.Context, mode: Int): 
 @Stable
 actual class BiliPlayer actual constructor(context: PlatformContext) {
     private val appContext = context.androidContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<BiliPlayerListener>()
 
     @Volatile
@@ -115,6 +121,8 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
     @Volatile
     internal var attachedSurfaceView: SurfaceView? = null
 
+    internal val attachedVideoView: View?
+        get() = attachedSurfaceView ?: attachedTextureView
     @Volatile
     internal var attachedAspectLayout: AspectRatioFrameLayout? = null
 
@@ -139,6 +147,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
     private var activeMediaGeneration: Long = -1L
 
     private var isLiveMedia: Boolean = false
+    private var hdrRendering: Boolean = false
     private var superResolutionMode: Int = 0
 
     /** 视频特效管线（PlaybackVideoGraphWrapper）是否已经装进当前 ExoPlayer；装上后画面尺寸等回调走特效管线，所以只在真正开超分时才装。 */
@@ -284,6 +293,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         startPositionMs: Long,
         playWhenReady: Boolean,
         isLive: Boolean,
+        isHdr: Boolean,
     ) {
         val httpFactory = OkHttpDataSource.Factory(sharedMediaOkHttpClient).apply {
             if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
@@ -319,6 +329,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         }
 
         isLiveMedia = isLive
+        hdrRendering = isHdr
         awaitingFreshMedia = true
         clearFallbackFrame()
         if (exoPlayer.playbackState != Player.STATE_IDLE) {
@@ -331,11 +342,14 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         } else {
             exoPlayer.setMediaSource(mediaSource, startPositionMs.coerceAtLeast(0L))
         }
-        attachedTextureView?.let { exoPlayer.setVideoTextureView(it) }
-        attachedSurfaceView?.let { exoPlayer.setVideoSurfaceView(it) }
+        bindAttachedVideoView()
         awaitingFreshMedia = false
         exoPlayer.playWhenReady = playWhenReady
-        if (!isLive && superResolutionMode > 0) installSuperResolutionEffect()
+        if (hdrRendering) {
+            clearSuperResolutionEffect()
+        } else if (!isLive && superResolutionMode > 0) {
+            installSuperResolutionEffect()
+        }
         exoPlayer.prepare()
     }
 
@@ -343,18 +357,17 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         mediaGeneration++
         activeMediaGeneration = -1L
         awaitingFreshMedia = true
-        attachedTextureView?.let { exoPlayer.clearVideoTextureView(it) }
-        attachedSurfaceView?.let { exoPlayer.clearVideoSurfaceView(it) }
+        clearExoVideoView(attachedTextureView, attachedSurfaceView)
         clearFallbackFrame()
     }
 
     actual fun prepareForPoolReuse() {
         awaitingFreshMedia = false
         isLiveMedia = false
+        hdrRendering = false
         mediaGeneration++
         activeMediaGeneration = -1L
-        attachedTextureView?.let { exoPlayer.clearVideoTextureView(it) }
-        attachedSurfaceView?.let { exoPlayer.clearVideoSurfaceView(it) }
+        clearExoVideoView(attachedTextureView, attachedSurfaceView)
         clearFallbackFrame()
         attachedTextureView = null
         attachedSurfaceView = null
@@ -421,7 +434,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         val next = mode.coerceIn(0, 2)
         if (next == superResolutionMode) return
         superResolutionMode = next
-        if (isLiveMedia) return
+        if (isLiveMedia || hdrRendering) return
         if (next > 0) {
             val needsRestart = !effectsPipelineInstalled && exoPlayer.mediaItemCount > 0
             installSuperResolutionEffect()
@@ -432,6 +445,16 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
             }
         } else if (effectsPipelineInstalled) {
             exoPlayer.setVideoEffects(emptyList())
+        }
+    }
+
+    internal fun setHdrRendering(enabled: Boolean) {
+        if (hdrRendering == enabled) return
+        hdrRendering = enabled
+        if (enabled) {
+            clearSuperResolutionEffect()
+        } else if (!isLiveMedia && superResolutionMode > 0 && exoPlayer.mediaItemCount > 0) {
+            installSuperResolutionEffect()
         }
     }
 
@@ -465,10 +488,9 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
 
     actual fun release() {
         awaitingFreshMedia = false
-        attachedTextureView?.let { exoPlayer.clearVideoTextureView(it) }
+        clearExoVideoView(attachedTextureView, attachedSurfaceView)
         clearFallbackFrame()
         attachedTextureView = null
-        attachedSurfaceView?.let { exoPlayer.clearVideoSurfaceView(it) }
         attachedSurfaceView = null
         attachedAspectLayout = null
         attachedFallbackView = null
@@ -479,15 +501,29 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         exoPlayer.release()
     }
 
+    private fun bindAttachedVideoView() {
+        attachedSurfaceView?.let { exoPlayer.setVideoSurfaceView(it) }
+            ?: attachedTextureView?.let { exoPlayer.setVideoTextureView(it) }
+    }
+
+    private fun clearExoVideoView(textureView: TextureView?, surfaceView: SurfaceView?) {
+        textureView?.let { exoPlayer.clearVideoTextureView(it) }
+        surfaceView?.let { exoPlayer.clearVideoSurfaceView(it) }
+    }
+
     internal fun attachSurface(
         aspectLayout: AspectRatioFrameLayout,
-        textureView: TextureView,
+        textureView: TextureView?,
+        surfaceView: SurfaceView?,
         fallbackView: ImageView,
         blackCoverView: View,
     ) {
         val previousTv = attachedTextureView
-        if (!awaitingFreshMedia && previousTv != null && previousTv !== textureView) {
-            preserveFrameBeforeDetach(previousTv)
+        val previousSv = attachedSurfaceView
+        val previousView = previousSv ?: previousTv
+        val nextView = surfaceView ?: textureView
+        if (!awaitingFreshMedia && previousView != null && previousView !== nextView) {
+            preserveFrameBeforeDetach(previousView)
         }
         hasRenderedFrameOnSurface = false
         if (awaitingFreshMedia) {
@@ -495,7 +531,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         }
         attachedAspectLayout = aspectLayout
         attachedTextureView = textureView
-        attachedSurfaceView = null
+        attachedSurfaceView = surfaceView
         attachedFallbackView = fallbackView
         attachedBlackCoverView = blackCoverView
         val dim = _videoSize
@@ -503,32 +539,43 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
             aspectLayout.setAspectRatio((dim.width.toFloat() * pixelWidthHeightRatio) / dim.height.toFloat())
         }
         if (awaitingFreshMedia) {
-            if (previousTv != null) {
+            clearExoVideoView(previousTv, previousSv)
+        } else {
+            if (previousTv != null && previousTv !== textureView) {
                 exoPlayer.clearVideoTextureView(previousTv)
             }
-        } else {
-            exoPlayer.setVideoTextureView(textureView)
+            if (previousSv != null && previousSv !== surfaceView) {
+                exoPlayer.clearVideoSurfaceView(previousSv)
+            }
+            bindAttachedVideoView()
         }
         syncFallbackViewVisibility()
     }
 
-    internal fun detachSurface(textureView: TextureView) {
-        if (attachedTextureView !== textureView) return
+    internal fun detachSurface(view: View) {
+        if (attachedVideoView !== view) return
         if (!awaitingFreshMedia) {
-            preserveFrameBeforeDetach(textureView)
+            preserveFrameBeforeDetach(view)
         }
         hasRenderedFrameOnSurface = false
-        exoPlayer.clearVideoTextureView(textureView)
+        clearExoVideoView(attachedTextureView, attachedSurfaceView)
         attachedTextureView = null
+        attachedSurfaceView = null
         attachedAspectLayout = null
         attachedFallbackView = null
         attachedBlackCoverView = null
     }
 
-    internal fun onSurfaceDetachedFromWindow(textureView: TextureView) {
-        if (attachedTextureView !== textureView) return
+    internal fun onSurfaceResized(view: View) {
+        if (attachedVideoView !== view || exoPlayer.isPlaying) return
+        if (exoPlayer.playbackState != Player.STATE_READY) return
+        exoPlayer.seekTo(exoPlayer.currentPosition)
+    }
+
+    internal fun onSurfaceDetachedFromWindow(view: View) {
+        if (attachedVideoView !== view) return
         if (!awaitingFreshMedia) {
-            preserveFrameBeforeDetach(textureView)
+            preserveFrameBeforeDetach(view)
         }
         hasRenderedFrameOnSurface = false
         syncFallbackViewVisibility()
@@ -566,19 +613,57 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         syncSurfaceCover()
     }
 
-    private fun preserveFrameBeforeDetach(textureView: TextureView) {
+    private fun preserveFrameBeforeDetach(view: View) {
         if (awaitingFreshMedia || !hasRenderedFrameOnSurface) return
         if (exoPlayer.playbackState == Player.STATE_ENDED && lastFrameBitmap != null) return
-        val isFull = maxOf(textureView.width, textureView.height) >= MIN_FULL_CAPTURE_EDGE_PX
+        val isFull = maxOf(view.width, view.height) >= MIN_FULL_CAPTURE_EDGE_PX
         captureLastFrame(force = lastFrameBitmap == null || isFull)
     }
 
     private fun captureLastFrame(force: Boolean) {
+        val sv = attachedSurfaceView
+        if (sv != null) {
+            if (!force && lastFrameBitmap != null && maxOf(sv.width, sv.height) < MIN_FULL_CAPTURE_EDGE_PX) {
+                return
+            }
+            captureSurfaceBitmapAsync(sv, activeMediaGeneration)
+            return
+        }
         val tv = attachedTextureView ?: return
         if (!force && lastFrameBitmap != null && maxOf(tv.width, tv.height) < MIN_FULL_CAPTURE_EDGE_PX) {
             return
         }
         captureTextureBitmap(tv)?.let { lastFrameBitmap = it }
+    }
+
+    private fun captureSurfaceBitmapAsync(sv: SurfaceView, generation: Long) {
+        if (generation < 0L) return
+        val surface = sv.holder?.surface ?: return
+        if (!surface.isValid || sv.width <= 0 || sv.height <= 0) return
+        val targetSize = resolveCaptureSize(sv)
+        val bitmap = runCatching {
+            Bitmap.createBitmap(targetSize.first, targetSize.second, Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: return
+        runCatching {
+            PixelCopy.request(
+                sv,
+                bitmap,
+                { result ->
+                    if (result == PixelCopy.SUCCESS &&
+                        !awaitingFreshMedia &&
+                        activeMediaGeneration == generation
+                    ) {
+                        lastFrameBitmap = bitmap
+                        if (!hasRenderedFrameOnSurface) syncFallbackViewVisibility()
+                    } else {
+                        bitmap.recycle()
+                    }
+                },
+                mainHandler,
+            )
+        }.onFailure {
+            bitmap.recycle()
+        }
     }
 
     private fun captureTextureBitmap(tv: TextureView): Bitmap? {
@@ -588,27 +673,33 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
             if (maxSide >= MIN_FULL_CAPTURE_EDGE_PX) {
                 tv.bitmap
             } else {
-                val aspect = resolveCaptureAspect(tv)
-                val targetW: Int
-                val targetH: Int
-                if (aspect >= 1f) {
-                    targetW = FALLBACK_COLLAPSED_CAPTURE_EDGE_PX
-                    targetH = (FALLBACK_COLLAPSED_CAPTURE_EDGE_PX / aspect).roundToInt().coerceAtLeast(1)
-                } else {
-                    targetH = FALLBACK_COLLAPSED_CAPTURE_EDGE_PX
-                    targetW = (FALLBACK_COLLAPSED_CAPTURE_EDGE_PX * aspect).roundToInt().coerceAtLeast(1)
-                }
+                val (targetW, targetH) = resolveCaptureSize(tv)
                 tv.getBitmap(targetW, targetH)
             }
         }.getOrNull()
     }
 
-    private fun resolveCaptureAspect(tv: TextureView): Float {
+    private fun resolveCaptureSize(view: View): Pair<Int, Int> {
+        val maxSide = maxOf(view.width, view.height)
+        if (maxSide >= MIN_FULL_CAPTURE_EDGE_PX) {
+            return view.width to view.height
+        }
+        val aspect = resolveCaptureAspect(view)
+        return if (aspect >= 1f) {
+            FALLBACK_COLLAPSED_CAPTURE_EDGE_PX to
+                (FALLBACK_COLLAPSED_CAPTURE_EDGE_PX / aspect).roundToInt().coerceAtLeast(1)
+        } else {
+            (FALLBACK_COLLAPSED_CAPTURE_EDGE_PX * aspect).roundToInt().coerceAtLeast(1) to
+                FALLBACK_COLLAPSED_CAPTURE_EDGE_PX
+        }
+    }
+
+    private fun resolveCaptureAspect(view: View): Float {
         val dim = _videoSize
         if (dim.width > 0 && dim.height > 0) {
             return ((dim.width.toFloat() * pixelWidthHeightRatio) / dim.height.toFloat()).coerceAtLeast(0.01f)
         }
-        return (tv.width.toFloat() / tv.height.toFloat()).coerceAtLeast(0.01f)
+        return (view.width.toFloat() / view.height.toFloat()).coerceAtLeast(0.01f)
     }
 
     private fun mapState(state: Int): Int = when (state) {
@@ -646,15 +737,37 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
 
 private class SurfaceViews(
     val aspectLayout: AspectRatioFrameLayout,
-    val textureView: TextureView,
+    val videoView: View,
+    val textureView: TextureView?,
+    val surfaceView: SurfaceView?,
     val fallbackView: ImageView,
     val blackCoverView: View,
 )
 
 private class PlayerTextureView(
     context: Context,
-    private val onWindowDetach: (TextureView) -> Unit,
+    private val onResized: (View) -> Unit,
+    private val onWindowDetach: (View) -> Unit,
 ) : TextureView(context) {
+    private val notifyResized = Runnable { onResized(this) }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (oldw <= 0 || oldh <= 0 || (w == oldw && h == oldh)) return
+        removeCallbacks(notifyResized)
+        postDelayed(notifyResized, 120L)
+    }
+
+    override fun onDetachedFromWindow() {
+        onWindowDetach(this)
+        super.onDetachedFromWindow()
+    }
+}
+
+private class PlayerSurfaceView(
+    context: Context,
+    private val onWindowDetach: (View) -> Unit,
+) : SurfaceView(context) {
     override fun onDetachedFromWindow() {
         onWindowDetach(this)
         super.onDetachedFromWindow()
@@ -679,131 +792,61 @@ actual fun BiliPlayerSurface(
     val otherPlaybackExiting = nav != null && navEntry != null && nav.stack.any {
         it !== navEntry && it.route.isPlayback() && it.exiting
     }
+    val windowHdrActive = hdrVideo && isTop
+    DisposableEffect(windowHdrActive) {
+        val window = AndroidPlatformBridge.currentActivity()?.window
+        if (windowHdrActive && window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            window.colorMode != ActivityInfo.COLOR_MODE_HDR
+        ) {
+            window.colorMode = ActivityInfo.COLOR_MODE_HDR
+        }
+        onDispose {
+            val anotherTopHasSurface = nav?.stack?.lastOrNull { !it.exiting }
+                ?.let { it !== navEntry && it.hasSurfaceView } == true
+            val currentWindow = AndroidPlatformBridge.currentActivity()?.window
+            if (windowHdrActive && !anotherTopHasSurface && currentWindow != null &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                currentWindow.colorMode != ActivityInfo.COLOR_MODE_DEFAULT
+            ) {
+                currentWindow.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
+            }
+        }
+    }
     val useSurfaceView = hdrVideo || preferSurfaceView
     key(useSurfaceView) {
-        if (useSurfaceView) {
-            val ownSurfaceView = remember(player) { arrayOfNulls<SurfaceView>(1) }
-            DisposableEffect(player) {
-                onDispose {
-                    val ownedSv = ownSurfaceView[0]
-                    ownSurfaceView[0] = null
-                    if (ownedSv != null && player.attachedSurfaceView === ownedSv) {
-                        player.exoPlayer.clearVideoSurfaceView(ownedSv)
-                        player.attachedSurfaceView = null
-                        player.attachedAspectLayout = null
-                    }
+        val ownVideoView = remember(player, useSurfaceView) { arrayOfNulls<View>(1) }
+        DisposableEffect(player, hdrVideo) {
+            player.setHdrRendering(hdrVideo)
+            onDispose {}
+        }
+        DisposableEffect(player, useSurfaceView) {
+            onDispose {
+                val owned = ownVideoView[0]
+                ownVideoView[0] = null
+                if (owned != null) {
+                    player.detachSurface(owned)
                 }
             }
-            AndroidView(
-                factory = { ctx ->
-                    val container = FrameLayout(ctx).apply {
-                        setBackgroundColor(AndroidColor.TRANSPARENT)
-                    }
-                    val aspectLayout = AspectRatioFrameLayout(ctx).apply {
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            Gravity.CENTER,
-                        )
-                    }
-                    val surfaceView = SurfaceView(ctx).apply {
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            Gravity.CENTER,
-                        )
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                            requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
-                            if (hdrVideo) {
-                                setDesiredHdrHeadroom(if (fullscreen) 0f else 1.5f)
-                            }
-                        }
-                    }.also { sv ->
-                        ownSurfaceView[0] = sv
-                        player.attachedSurfaceView = sv
-                        player.attachedTextureView = null
-                        player.attachedFallbackView = null
-                        player.attachedBlackCoverView = null
-                        player.exoPlayer.setVideoSurfaceView(sv)
-                    }
-                    aspectLayout.addView(surfaceView)
-                    container.addView(aspectLayout)
-                    container.tag = aspectLayout to surfaceView
-                    player.attachedAspectLayout = aspectLayout
-                    val dim = player.videoSize
-                    if (dim.width > 0 && dim.height > 0) {
-                        aspectLayout.setAspectRatio((dim.width.toFloat() * player.pixelWidthHeightRatio) / dim.height.toFloat())
-                    }
-                    container
-                },
-                update = { container ->
-                    @Suppress("UNCHECKED_CAST")
-                    val (aspectLayout, surfaceView) = container.tag as Pair<AspectRatioFrameLayout, SurfaceView>
-                    aspectLayout.resizeMode = when (resizeMode) {
-                        VideoResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        VideoResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        VideoResizeMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    }
-                    val dim = player.videoSize
-                    if (dim.width > 0 && dim.height > 0) {
-                        aspectLayout.setAspectRatio((dim.width.toFloat() * player.pixelWidthHeightRatio) / dim.height.toFloat())
-                    }
-                    val shouldAttach = (keepSurface || isTop) && !otherPlaybackExiting
-                    if (shouldAttach && player.attachedSurfaceView !== surfaceView) {
-                        ownSurfaceView[0] = surfaceView
-                        player.attachedAspectLayout = aspectLayout
-                        player.attachedSurfaceView = surfaceView
-                        player.attachedTextureView = null
-                        player.attachedFallbackView = null
-                        player.attachedBlackCoverView = null
-                        player.exoPlayer.setVideoSurfaceView(surfaceView)
-                    } else if (!shouldAttach && player.attachedSurfaceView === surfaceView) {
-                        if (ownSurfaceView[0] === surfaceView) ownSurfaceView[0] = null
-                        player.exoPlayer.clearVideoSurfaceView(surfaceView)
-                        player.attachedSurfaceView = null
-                        player.attachedAspectLayout = null
-                    }
-                    // Android 15+：竖屏看评论时温和约束 HDR 峰值余量避免系统把下方评论区压暗发灰，全屏再释放原生峰值。
-                    if (hdrVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                        surfaceView.setDesiredHdrHeadroom(if (fullscreen) 0f else 1.5f)
-                    }
-                },
-                onRelease = { container ->
-                    @Suppress("UNCHECKED_CAST")
-                    val (_, surfaceView) = container.tag as Pair<AspectRatioFrameLayout, SurfaceView>
-                    if (ownSurfaceView[0] === surfaceView) ownSurfaceView[0] = null
-                    if (player.attachedSurfaceView === surfaceView) {
-                        player.exoPlayer.clearVideoSurfaceView(surfaceView)
-                        player.attachedSurfaceView = null
-                        player.attachedAspectLayout = null
-                    }
-                },
-                modifier = modifier,
-            )
-        } else {
-            val ownTextureView = remember(player) { arrayOfNulls<TextureView>(1) }
-            DisposableEffect(player) {
-                onDispose {
-                    val owned = ownTextureView[0]
-                    ownTextureView[0] = null
-                    if (owned != null) {
-                        player.detachSurface(owned)
-                    }
+        }
+        AndroidView(
+            factory = { ctx ->
+                val container = FrameLayout(ctx).apply {
+                    setBackgroundColor(AndroidColor.TRANSPARENT)
                 }
-            }
-            AndroidView(
-                factory = { ctx ->
-                    val container = FrameLayout(ctx).apply {
-                        setBackgroundColor(AndroidColor.TRANSPARENT)
-                    }
-                    val aspectLayout = AspectRatioFrameLayout(ctx).apply {
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            Gravity.CENTER,
-                        )
-                    }
-                    val textureView = PlayerTextureView(ctx) { detached ->
+                val aspectLayout = AspectRatioFrameLayout(ctx).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        Gravity.CENTER,
+                    )
+                }
+                val textureView = if (useSurfaceView) {
+                    null
+                } else {
+                    PlayerTextureView(
+                        context = ctx,
+                        onResized = { resized -> player.onSurfaceResized(resized) },
+                    ) { detached ->
                         player.onSurfaceDetachedFromWindow(detached)
                     }.apply {
                         layoutParams = FrameLayout.LayoutParams(
@@ -816,72 +859,103 @@ actual fun BiliPlayerSurface(
                             requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
                         }
                     }
-                    val fallbackView = ImageView(ctx).apply {
+                }
+                val surfaceView = if (useSurfaceView) {
+                    PlayerSurfaceView(ctx) { detached ->
+                        player.onSurfaceDetachedFromWindow(detached)
+                    }.apply {
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             Gravity.CENTER,
                         )
-                        scaleType = ImageView.ScaleType.FIT_XY
-                        visibility = View.GONE
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                            requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+                            if (hdrVideo) {
+                                setDesiredHdrHeadroom(if (fullscreen) 0f else 1.5f)
+                            }
+                        }
                     }
-                    val blackCoverView = View(ctx).apply {
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT,
+                } else {
+                    null
+                }
+                val videoView: View = surfaceView ?: requireNotNull(textureView)
+                val fallbackView = ImageView(ctx).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        Gravity.CENTER,
+                    )
+                    scaleType = ImageView.ScaleType.FIT_XY
+                    visibility = View.GONE
+                }
+                val blackCoverView = View(ctx).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    )
+                    setBackgroundColor(AndroidColor.BLACK)
+                    visibility = View.VISIBLE
+                }
+                aspectLayout.addView(videoView)
+                aspectLayout.addView(fallbackView)
+                container.addView(aspectLayout)
+                container.addView(blackCoverView)
+                container.tag = SurfaceViews(aspectLayout, videoView, textureView, surfaceView, fallbackView, blackCoverView)
+                ownVideoView[0] = videoView
+                player.attachSurface(aspectLayout, textureView, surfaceView, fallbackView, blackCoverView)
+                container
+            },
+            update = { container ->
+                val views = container.tag as SurfaceViews
+                views.aspectLayout.resizeMode = when (resizeMode) {
+                    VideoResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    VideoResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    VideoResizeMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                }
+                val dim = player.videoSize
+                if (dim.width > 0 && dim.height > 0) {
+                    views.aspectLayout.setAspectRatio((dim.width.toFloat() * player.pixelWidthHeightRatio) / dim.height.toFloat())
+                }
+                val shouldAttach = (keepSurface || isTop) && !otherPlaybackExiting
+                if (shouldAttach) {
+                    if (player.attachedVideoView !== views.videoView) {
+                        ownVideoView[0] = views.videoView
+                        player.attachSurface(
+                            views.aspectLayout,
+                            views.textureView,
+                            views.surfaceView,
+                            views.fallbackView,
+                            views.blackCoverView,
                         )
-                        setBackgroundColor(AndroidColor.BLACK)
-                        visibility = View.VISIBLE
+                    } else {
+                        player.syncFallbackViewVisibility()
                     }
-                    aspectLayout.addView(textureView)
-                    aspectLayout.addView(fallbackView)
-                    container.addView(aspectLayout)
-                    container.addView(blackCoverView)
-                    container.tag = SurfaceViews(aspectLayout, textureView, fallbackView, blackCoverView)
-                    ownTextureView[0] = textureView
-                    player.attachSurface(aspectLayout, textureView, fallbackView, blackCoverView)
-                    container
-                },
-                update = { container ->
-                    val views = container.tag as SurfaceViews
-                    views.aspectLayout.resizeMode = when (resizeMode) {
-                        VideoResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        VideoResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        VideoResizeMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                } else if (player.attachedVideoView === views.videoView) {
+                    if (ownVideoView[0] === views.videoView) {
+                        ownVideoView[0] = null
                     }
-                    val dim = player.videoSize
-                    if (dim.width > 0 && dim.height > 0) {
-                        views.aspectLayout.setAspectRatio((dim.width.toFloat() * player.pixelWidthHeightRatio) / dim.height.toFloat())
-                    }
-                    val shouldAttach = (keepSurface || isTop) && !otherPlaybackExiting
-                    if (shouldAttach) {
-                        if (player.attachedTextureView !== views.textureView) {
-                            ownTextureView[0] = views.textureView
-                            player.attachSurface(views.aspectLayout, views.textureView, views.fallbackView, views.blackCoverView)
-                        } else {
-                            player.syncFallbackViewVisibility()
-                        }
-                    } else if (player.attachedTextureView === views.textureView) {
-                        if (ownTextureView[0] === views.textureView) {
-                            ownTextureView[0] = null
-                        }
-                        player.detachSurface(views.textureView)
-                    }
-                    val alpha = alphaProvider().coerceIn(0f, 1f)
-                    views.textureView.alpha = alpha
-                    views.fallbackView.alpha = alpha
-                    views.blackCoverView.alpha = alpha
-                },
-                onRelease = { container ->
-                    val views = container.tag as SurfaceViews
-                    if (ownTextureView[0] === views.textureView) {
-                        ownTextureView[0] = null
-                    }
-                    player.detachSurface(views.textureView)
-                },
-                modifier = modifier,
-            )
-        }
+                    player.detachSurface(views.videoView)
+                }
+                val alpha = alphaProvider().coerceIn(0f, 1f)
+                views.textureView?.alpha = alpha
+                views.surfaceView?.visibility = if (alpha <= 0.001f) View.INVISIBLE else View.VISIBLE
+                views.fallbackView.alpha = alpha
+                views.blackCoverView.alpha = alpha
+                // Android 15+：竖屏看评论时温和约束 HDR 峰值余量避免系统把下方评论区压暗发灰，全屏再释放原生峰值。
+                if (hdrVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    views.surfaceView?.setDesiredHdrHeadroom(if (fullscreen) 0f else 1.5f)
+                }
+            },
+            onRelease = { container ->
+                val views = container.tag as SurfaceViews
+                if (ownVideoView[0] === views.videoView) {
+                    ownVideoView[0] = null
+                }
+                player.detachSurface(views.videoView)
+            },
+            modifier = modifier,
+        )
     }
 }
 

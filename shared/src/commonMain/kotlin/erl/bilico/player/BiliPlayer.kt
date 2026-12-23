@@ -68,6 +68,7 @@ expect class BiliPlayer(context: PlatformContext) {
         startPositionMs: Long = 0L,
         playWhenReady: Boolean = true,
         isLive: Boolean = false,
+        isHdr: Boolean = false,
     )
 
     fun prepareForMediaSwitch()

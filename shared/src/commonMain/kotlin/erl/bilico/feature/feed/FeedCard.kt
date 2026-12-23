@@ -89,7 +89,7 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-/** 不同列数下的卡片排版密度参数，保证 1~4 列都清晰不拥挤。 */
+/** 不同列数与卡片宽度下的排版密度参数：按单卡可用宽度分档，避免平板多列卡片被误压成小字号。 */
 private data class FeedCardMetrics(
     val coverStatsHorizontalPadding: Dp,
     val coverStatsBottomPadding: Dp,
@@ -111,69 +111,79 @@ private data class FeedCardMetrics(
     val moreIconSize: Dp,
 ) {
     companion object {
-        fun forColumns(columns: Int): FeedCardMetrics = when {
-            columns >= 4 -> FeedCardMetrics(
-                coverStatsHorizontalPadding = 4.dp,
-                coverStatsBottomPadding = 2.dp,
-                statGap = 4.dp,
-                statFontSize = 9.sp,
-                statLineHeight = 11.sp,
-                statIconSize = 10.dp,
-                showDanmakuOnCover = false,
-                infoPadding = PaddingValues(start = 5.dp, end = 3.dp, top = 4.dp, bottom = 5.dp),
-                titleFontSize = 11.sp,
-                titleLineHeight = 14.sp,
-                rowSpacer = 3.dp,
-                showAvatar = false,
-                avatarSize = 14.dp,
-                avatarGap = 4.dp,
-                upFontSize = 10.sp,
-                upLineHeight = 12.sp,
-                moreButtonSize = 16.dp,
-                moreIconSize = 14.dp,
-            )
+        private val Dense = FeedCardMetrics(
+            coverStatsHorizontalPadding = 4.dp,
+            coverStatsBottomPadding = 2.dp,
+            statGap = 4.dp,
+            statFontSize = 9.sp,
+            statLineHeight = 11.sp,
+            statIconSize = 10.dp,
+            showDanmakuOnCover = false,
+            infoPadding = PaddingValues(start = 5.dp, end = 3.dp, top = 4.dp, bottom = 5.dp),
+            titleFontSize = 11.sp,
+            titleLineHeight = 14.sp,
+            rowSpacer = 3.dp,
+            showAvatar = false,
+            avatarSize = 14.dp,
+            avatarGap = 4.dp,
+            upFontSize = 10.sp,
+            upLineHeight = 12.sp,
+            moreButtonSize = 16.dp,
+            moreIconSize = 14.dp,
+        )
 
-            columns == 3 -> FeedCardMetrics(
-                coverStatsHorizontalPadding = 6.dp,
-                coverStatsBottomPadding = 3.dp,
-                statGap = 6.dp,
-                statFontSize = 10.sp,
-                statLineHeight = 13.sp,
-                statIconSize = 11.dp,
-                showDanmakuOnCover = false,
-                infoPadding = PaddingValues(start = 7.dp, end = 4.dp, top = 5.dp, bottom = 6.dp),
-                titleFontSize = 12.sp,
-                titleLineHeight = 16.sp,
-                rowSpacer = 4.dp,
-                showAvatar = true,
-                avatarSize = 14.dp,
-                avatarGap = 4.dp,
-                upFontSize = 10.sp,
-                upLineHeight = 13.sp,
-                moreButtonSize = 16.dp,
-                moreIconSize = 14.dp,
-            )
+        private val Compact = FeedCardMetrics(
+            coverStatsHorizontalPadding = 6.dp,
+            coverStatsBottomPadding = 3.dp,
+            statGap = 6.dp,
+            statFontSize = 10.sp,
+            statLineHeight = 13.sp,
+            statIconSize = 11.dp,
+            showDanmakuOnCover = false,
+            infoPadding = PaddingValues(start = 7.dp, end = 4.dp, top = 5.dp, bottom = 6.dp),
+            titleFontSize = 12.sp,
+            titleLineHeight = 16.sp,
+            rowSpacer = 4.dp,
+            showAvatar = true,
+            avatarSize = 14.dp,
+            avatarGap = 4.dp,
+            upFontSize = 10.sp,
+            upLineHeight = 13.sp,
+            moreButtonSize = 16.dp,
+            moreIconSize = 14.dp,
+        )
 
-            else -> FeedCardMetrics(
-                coverStatsHorizontalPadding = 9.dp,
-                coverStatsBottomPadding = 3.dp,
-                statGap = 8.dp,
-                statFontSize = 11.sp,
-                statLineHeight = 14.sp,
-                statIconSize = 13.dp,
-                showDanmakuOnCover = true,
-                infoPadding = PaddingValues(start = 9.dp, end = 6.dp, top = 5.dp, bottom = 7.dp),
-                titleFontSize = 13.sp,
-                titleLineHeight = 17.sp,
-                rowSpacer = 5.dp,
-                showAvatar = true,
-                avatarSize = 16.dp,
-                avatarGap = 5.dp,
-                upFontSize = 11.sp,
-                upLineHeight = 14.sp,
-                moreButtonSize = 18.dp,
-                moreIconSize = 16.dp,
-            )
+        private val Standard = FeedCardMetrics(
+            coverStatsHorizontalPadding = 9.dp,
+            coverStatsBottomPadding = 3.dp,
+            statGap = 8.dp,
+            statFontSize = 11.sp,
+            statLineHeight = 14.sp,
+            statIconSize = 13.dp,
+            showDanmakuOnCover = true,
+            infoPadding = PaddingValues(start = 9.dp, end = 6.dp, top = 5.dp, bottom = 7.dp),
+            titleFontSize = 13.sp,
+            titleLineHeight = 17.sp,
+            rowSpacer = 5.dp,
+            showAvatar = true,
+            avatarSize = 16.dp,
+            avatarGap = 5.dp,
+            upFontSize = 11.sp,
+            upLineHeight = 14.sp,
+            moreButtonSize = 18.dp,
+            moreIconSize = 16.dp,
+        )
+
+        fun forCard(columns: Int, screenWidthDp: Int): FeedCardMetrics {
+            val safeColumns = columns.coerceAtLeast(1)
+            val gridGapDp = 5
+            val estimatedCardWidthDp = (screenWidthDp - 10 - gridGapDp * (safeColumns - 1))
+                .coerceAtLeast(0) / safeColumns
+            return when {
+                safeColumns <= 2 || estimatedCardWidthDp >= 160 -> Standard
+                estimatedCardWidthDp >= 105 -> Compact
+                else -> Dense
+            }
         }
     }
 }
@@ -194,7 +204,10 @@ internal fun FeedCard(
     generateBackground: Boolean = true,
     onCoverSettled: () -> Unit = {},
 ) {
-    val metrics = remember(columns) { FeedCardMetrics.forColumns(columns) }
+    val screenWidthDp = LocalScreenConfig.current.screenWidthDp
+    val metrics = remember(columns, screenWidthDp) {
+        FeedCardMetrics.forCard(columns = columns, screenWidthDp = screenWidthDp)
+    }
     val coverUrl = remember(video.cover, coverWidthPx, coverHeightPx) {
         Formatters.sizedImageUrl(video.cover, coverWidthPx, coverHeightPx)
     }
@@ -300,7 +313,7 @@ internal fun FeedCard(
                             cornerRadius = 4.dp,
                         )
                         if (coverReady) {
-                            val estimatedCardWidthDp = LocalScreenConfig.current.screenWidthDp / columns.coerceAtLeast(1)
+                            val estimatedCardWidthDp = screenWidthDp / columns.coerceAtLeast(1)
                             val showDanmakuOnCover = metrics.showDanmakuOnCover || estimatedCardWidthDp >= 170
                             val compactPlay = remember(video.playCountText) {
                                 Formatters.compactStatLabel(video.playCountText)

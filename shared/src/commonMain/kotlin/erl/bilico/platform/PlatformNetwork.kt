@@ -1,5 +1,6 @@
 package erl.bilico.platform
 
+import androidx.compose.runtime.Composable
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 
@@ -23,3 +24,7 @@ expect suspend fun platformTranslateBiliReply(
     accessToken: String,
     mid: Long,
 ): Result<String?>
+
+/** 实时监听当前是否连接 Wi-Fi 或有线网络（用于流量敏感的自动播放等策略）。 */
+@Composable
+expect fun rememberIsWifiConnected(): Boolean

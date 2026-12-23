@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +57,6 @@ import erl.bilico.ui.components.navBottomPadding
 import erl.bilico.ui.expandOrigin
 import erl.bilico.ui.pageContainerColor
 import erl.bilico.ui.rememberExpandOrigin
-import erl.bilico.platform.currentTimeMillis
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
@@ -129,15 +129,15 @@ class HotFeedViewModel(
                 awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
             }
             result
-                .onSuccess { (list, noMore) ->
+                .onSuccess { (list, hasMore) ->
                     nextPage = 2
                     val delayMs = remainingRefreshHoldMs()
                     _state.update {
                         it.copy(
-                            items = list,
+                            items = list.distinctBy { video -> video.bvid },
                             isInitialLoading = false,
                             isRefreshing = if (delayMs > 0L) it.isRefreshing else false,
-                            isEnd = noMore || list.isEmpty(),
+                            isEnd = !hasMore || list.isEmpty(),
                         )
                     }
                     if (delayMs > 0L) {
@@ -170,7 +170,7 @@ class HotFeedViewModel(
         _state.update { it.copy(isLoadingMore = true) }
         viewModelScope.launch {
             repository.popular(page = nextPage)
-                .onSuccess { (list, noMore) ->
+                .onSuccess { (list, hasMore) ->
                     nextPage++
                     val delayMs = remainingRefreshHoldMs()
                     _state.update { current ->
@@ -178,7 +178,7 @@ class HotFeedViewModel(
                             items = (current.items + list).distinctBy { it.bvid },
                             isLoadingMore = false,
                             isRefreshing = if (delayMs > 0L) current.isRefreshing else false,
-                            isEnd = noMore || list.isEmpty(),
+                            isEnd = !hasMore || list.isEmpty(),
                         )
                     }
                     if (delayMs > 0L) {
@@ -283,12 +283,15 @@ internal fun HotFeedSection(
         onRefresh = { viewModel.refresh() },
     )
 
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index }
+    val visibleCountState = rememberUpdatedState(visibleItems.size)
+    LaunchedEffect(listState, columns) {
+        val prefetchThreshold = maxOf(6, columns * 3)
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index to visibleCountState.value
+        }
             .distinctUntilChanged()
-            .collect { lastVisible ->
-                val size = visibleItems.size
-                if (lastVisible != null && size > 0 && lastVisible >= size - 6) {
+            .collect { (lastVisible, size) ->
+                if (lastVisible != null && size > 0 && lastVisible >= size - prefetchThreshold) {
                     viewModel.loadMore()
                 }
             }

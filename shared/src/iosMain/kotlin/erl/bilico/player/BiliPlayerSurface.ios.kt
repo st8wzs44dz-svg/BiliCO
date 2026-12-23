@@ -264,11 +264,11 @@ internal class PlayerContainerView(
     }
 }
 
-@OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
 actual fun setPlatformDecoderMode(mode: Int) = Unit
 
 actual fun clearPlatformMediaCache(context: erl.bilico.platform.PlatformContext) = Unit
 
+@OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
 @Composable
 actual fun BiliPlayerSurface(
     player: BiliPlayer,
