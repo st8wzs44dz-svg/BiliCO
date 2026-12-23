@@ -335,7 +335,7 @@ internal fun VideoPlayer(
     val stageOpaquePlayer = LocalStageOpaquePlayer.current
     val stageVideoAspect = LocalStageVideoAspect.current
     val stageModifier = if (stageOpaquePlayer && stagePlayerVisible) modifier.background(Color.Black) else modifier
-    RegisterSurfaceViewEntry(surfaceView = usesSurfaceView, hdrVideo = hdrVideo)
+    RegisterSurfaceViewEntry(usesSurfaceView)
 
     Box(stageModifier.onGloballyPositioned { stageCoordsRef[0] = it }) {
         Box(
@@ -353,6 +353,7 @@ internal fun VideoPlayer(
                         resizeMode = VideoResizeMode.FIT,
                         preferSurfaceView = preferSurfaceView,
                         hdrVideo = hdrVideo,
+                        fullscreen = fullscreen,
                         modifier = Modifier
                             .fitVideoSurfaceAspect(stageVideoAspect)
                             .graphicsLayer {

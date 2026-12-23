@@ -1,7 +1,6 @@
 package erl.bilico.player
 
 import android.content.Context
-import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.media.MediaCodecList
@@ -27,7 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.viewinterop.AndroidView
-import erl.bilico.platform.AndroidPlatformBridge
 import erl.bilico.ui.LocalNavEntry
 import erl.bilico.ui.LocalNavState
 import erl.bilico.ui.LocalRouteIsTop
@@ -774,6 +772,17 @@ private class PlayerSurfaceView(
     }
 }
 
+private fun applySurfaceHdrHeadroom(surfaceView: SurfaceView?, hdrVideo: Boolean, fullscreen: Boolean) {
+    if (surfaceView == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+    // 竖屏看评论时：普通 SDR 视频固定 1.0x 防止系统视频增强压暗评论区，真 HDR 视频温和约束为 1.5x；全屏传 0f 释放原生峰值。
+    val desired = when {
+        fullscreen -> 0f
+        hdrVideo -> 1.5f
+        else -> 1f
+    }
+    runCatching { surfaceView.setDesiredHdrHeadroom(desired) }
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 actual fun BiliPlayerSurface(
@@ -782,6 +791,7 @@ actual fun BiliPlayerSurface(
     modifier: Modifier,
     preferSurfaceView: Boolean,
     hdrVideo: Boolean,
+    fullscreen: Boolean,
 ) {
     val alphaProvider = LocalPlayerSurfaceAlpha.current
     val isTop = LocalRouteIsTop.current
@@ -790,26 +800,6 @@ actual fun BiliPlayerSurface(
     val navEntry = LocalNavEntry.current
     val otherPlaybackExiting = nav != null && navEntry != null && nav.stack.any {
         it !== navEntry && it.route.isPlayback() && it.exiting
-    }
-    val windowHdrActive = hdrVideo && isTop
-    DisposableEffect(windowHdrActive) {
-        val window = AndroidPlatformBridge.currentActivity()?.window
-        if (windowHdrActive && window != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            window.colorMode != ActivityInfo.COLOR_MODE_HDR
-        ) {
-            window.colorMode = ActivityInfo.COLOR_MODE_HDR
-        }
-        onDispose {
-            val anotherTopHasHdr = nav?.stack?.lastOrNull { !it.exiting }
-                ?.let { it !== navEntry && it.hasHdrSurface } == true
-            val currentWindow = AndroidPlatformBridge.currentActivity()?.window
-            if (windowHdrActive && !anotherTopHasHdr && currentWindow != null &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                currentWindow.colorMode != ActivityInfo.COLOR_MODE_DEFAULT
-            ) {
-                currentWindow.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
-            }
-        }
     }
     val useSurfaceView = hdrVideo || preferSurfaceView
     key(useSurfaceView) {
@@ -871,6 +861,7 @@ actual fun BiliPlayerSurface(
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                             requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
                         }
+                        applySurfaceHdrHeadroom(this, hdrVideo, fullscreen)
                     }
                 } else {
                     null
@@ -938,6 +929,7 @@ actual fun BiliPlayerSurface(
                 views.surfaceView?.visibility = if (alpha <= 0.001f) View.INVISIBLE else View.VISIBLE
                 views.fallbackView.alpha = alpha
                 views.blackCoverView.alpha = alpha
+                applySurfaceHdrHeadroom(views.surfaceView, hdrVideo, fullscreen)
             },
             onRelease = { container ->
                 val views = container.tag as SurfaceViews

@@ -276,6 +276,7 @@ actual fun BiliPlayerSurface(
     modifier: Modifier,
     preferSurfaceView: Boolean,
     hdrVideo: Boolean,
+    fullscreen: Boolean,
 ) {
     val isTop = LocalRouteIsTop.current
     val keepSurface = LocalRouteKeepSurface.current

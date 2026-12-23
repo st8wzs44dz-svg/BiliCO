@@ -46,9 +46,6 @@ class NavEntry(
     /** 页面里挂着 SurfaceView（HDR 或省电渲染），转场期间不能整页离屏，否则视频层会被离屏层吃掉。 */
     var hasSurfaceView by mutableStateOf(false)
 
-    /** 页面里正在播放真 HDR 视频（窗口已切到 COLOR_MODE_HDR），用于返回时决定是否恢复默认色域。 */
-    var hasHdrSurface by mutableStateOf(false)
-
     /** 播放页竖屏收到底部只剩顶栏时为 true，状态栏下方露出浅色底，需切换深色图标。 */
     var collapsedBarVisible by mutableStateOf(false)
 
