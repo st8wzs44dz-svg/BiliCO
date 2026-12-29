@@ -35,6 +35,7 @@ import erl.bilico.feature.video.LocalStageReturnHome
 import erl.bilico.feature.video.PlaybackAttempts
 import erl.bilico.feature.video.SubtitleController
 import erl.bilico.feature.video.SubtitleOverlay
+import erl.bilico.feature.video.VideoAudioOnlyOverlay
 import erl.bilico.feature.video.VideoFullscreenStage
 import erl.bilico.feature.video.VideoMessageToast
 import erl.bilico.feature.video.VideoPlayer
@@ -166,6 +167,7 @@ fun PgcScreen(
     var downloadDialogVisible by remember { mutableStateOf(false) }
     var danmakuComposing by rememberSaveable { mutableStateOf(false) }
     var danmakuDraft by rememberSaveable { mutableStateOf("") }
+    var audioOnly by rememberSaveable { mutableStateOf(false) }
     var speed by rememberSaveable {
         mutableFloatStateOf(if (speedLocked) lockedSpeed else 1f)
     }
@@ -250,7 +252,8 @@ fun PgcScreen(
     }
 
     var loadedEpCid by remember(seasonId) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(state.source) {
+    var loadedAudioOnly by remember(seasonId) { mutableStateOf(audioOnly) }
+    LaunchedEffect(state.source, audioOnly) {
         val source = state.source ?: return@LaunchedEffect
         val currentEp = viewModel.currentEpisode
         val referer = if (currentEp != null && currentEp.epId > 0L) {
@@ -259,15 +262,22 @@ fun PgcScreen(
             "https://www.bilibili.com/bangumi/play/ss$seasonId"
         }
         val headers = container.client.mediaRequestHeaders().toMutableMap().apply { put("Referer", referer) }
-        val resumeAt = viewModel.state.value.resumePositionMs
         val currentCid = currentEp?.cid ?: 0L
-        val mediaId = playbackMediaId(currentEp?.bvid.orEmpty(), currentCid, source.videoUrl)
+        val mediaId = playbackMediaId(currentEp?.bvid.orEmpty(), currentCid, source.videoUrl, audioOnly)
         if (player.playbackState != PlayerStates.STATE_IDLE && PlaybackBridge.activeMediaId == mediaId) {
             loadedEpCid = currentCid
-            playbackAttempts.adopt(source, headers, mediaId)
+            loadedAudioOnly = audioOnly
+            playbackAttempts.adopt(source, headers, mediaId, audioOnly = audioOnly)
             return@LaunchedEffect
         }
+        val switchingAudioOnly = loadedEpCid == currentCid && loadedAudioOnly != audioOnly
+        val resumeAt = if (switchingAudioOnly) {
+            player.currentPosition.coerceAtLeast(0L)
+        } else {
+            viewModel.state.value.resumePositionMs
+        }
         val shouldPlay = when {
+            switchingAudioOnly -> player.isPlaying || player.playWhenReady
             loadedEpCid == null || player.playbackState == PlayerStates.STATE_IDLE ->
                 container.settings.detailAutoPlay.value
             loadedEpCid != currentCid && player.playbackState == PlayerStates.STATE_ENDED ->
@@ -275,10 +285,11 @@ fun PgcScreen(
             else -> player.playWhenReady
         }
         loadedEpCid = currentCid
+        loadedAudioOnly = audioOnly
         playerError = null
         PlaybackBridge.activeMediaId = mediaId
-        playbackAttempts.start(source, headers, resumeAt, mediaId, playWhenReady = shouldPlay)
-        if (resumeAt > 0L) viewModel.consumeResumePosition()
+        playbackAttempts.start(source, headers, resumeAt, mediaId, playWhenReady = shouldPlay, audioOnly = audioOnly)
+        if (!switchingAudioOnly && resumeAt > 0L) viewModel.consumeResumePosition()
     }
 
     val playbackAccount by container.session.account.collectAsStateWithLifecycle()
@@ -389,8 +400,8 @@ fun PgcScreen(
         commentListState.scrollToItem(0)
     }
 
-    val isHdrVideo = state.source?.isHdr == true
-    val useSurfaceView = isHdrVideo || preferSurfaceView
+    val isHdrVideo = state.source?.isHdr == true && !audioOnly
+    val useSurfaceView = isHdrVideo || (preferSurfaceView && !audioOnly)
 
     VideoFullscreenStage(
         fullscreen = fullscreen,
@@ -433,7 +444,7 @@ fun PgcScreen(
                 bufferedMs = bufferedMs,
                 isBuffering = state.isPlaybackLoading || isBuffering,
                 errorMessage = state.playbackError ?: playerError,
-                qualityLabel = state.qualityLabel(),
+                qualityLabel = if (audioOnly) "纯音频" else state.qualityLabel(),
                 source = state.source,
                 hdrVideo = isHdrVideo,
                 speed = speed,
@@ -450,7 +461,10 @@ fun PgcScreen(
                 conicLightEnabled = playerConicLight,
                 qualities = state.source?.qualities.orEmpty(),
                 activeQuality = state.activeQuality,
-                onSelectQuality = { qn -> viewModel.selectQuality(qn, player.currentPosition) },
+                onSelectQuality = { qn ->
+                    if (audioOnly) audioOnly = false
+                    viewModel.selectQuality(qn, player.currentPosition)
+                },
                 speedLocked = speedLocked,
                 onToggleSpeedLock = { container.settings.setSpeedLock(!speedLocked, speed) },
                 onSelectSpeed = { value ->
@@ -475,6 +489,18 @@ fun PgcScreen(
                 onSelectSubtitle = subtitleController::selectTrack,
                 onEnterPip = if (canEnterPip(context)) { { enterPipNow(context) } } else null,
                 onHome = returnHome,
+                audioOnly = audioOnly,
+                onToggleAudioOnly = {
+                    val next = !audioOnly
+                    audioOnly = next
+                    viewModel.showMessage(if (next) "已开启黑听（仅加载音频）" else "已退出黑听，恢复画面")
+                },
+                audioOnlyOverlay = {
+                    VideoAudioOnlyOverlay(
+                        coverUrl = episode?.cover?.ifBlank { null } ?: state.detail?.cover.orEmpty(),
+                        subtitle = episode?.title.orEmpty(),
+                    )
+                },
                 onCast = if ((viewModel.currentEpisode?.epId ?: epId) > 0L || (viewModel.currentEpisode?.cid ?: 0L) > 0L) {
                     { castDialogVisible = true }
                 } else null,

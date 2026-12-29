@@ -5,21 +5,32 @@ import erl.bilico.data.model.isHdr
 import erl.bilico.platform.currentTimeMillis
 import erl.bilico.player.BiliPlayer
 
-/** 一次播放尝试：视频轨 + 可选的音频轨。换线时整对一起换，避免音画来自不同线路。 */
+/** 一次播放尝试：视频轨 + 可选的音频轨；[audioOnly] 为 true 时优先仅加载纯音频流。 */
 internal data class PlaybackAttempt(
     val videoUrl: String,
     val audioUrl: String?,
+    val audioOnly: Boolean = false,
 )
 
-internal fun PlaybackSource.streamAttempts(): List<PlaybackAttempt> {
-    val videos = (listOf(videoUrl) + videoBackupUrls).filter { it.isNotBlank() }
+internal fun PlaybackSource.streamAttempts(audioOnly: Boolean = false): List<PlaybackAttempt> {
     val audios = (listOfNotNull(audioUrl) + audioBackupUrls).filter { it.isNotBlank() }
+    if (audioOnly && audios.isNotEmpty()) {
+        return audios.map { audio ->
+            PlaybackAttempt(
+                videoUrl = audio,
+                audioUrl = null,
+                audioOnly = true,
+            )
+        }
+    }
+    val videos = (listOf(videoUrl) + videoBackupUrls).filter { it.isNotBlank() }
     if (videos.isEmpty()) return emptyList()
     val count = maxOf(videos.size, audios.size)
     return List(count) { index ->
         PlaybackAttempt(
             videoUrl = videos.getOrElse(index) { videos.last() },
             audioUrl = audios.getOrNull(index) ?: audios.lastOrNull(),
+            audioOnly = audioOnly,
         )
     }
 }
@@ -37,19 +48,18 @@ internal fun BiliPlayer.loadAttempt(
     speed: Float,
     seekMs: Long,
     playWhenReady: Boolean = true,
-    audioOnly: Boolean = false,
     isHdr: Boolean = false,
 ) {
     setPlaybackSpeed(speed)
-    val useAudioOnly = audioOnly && !attempt.audioUrl.isNullOrBlank()
     setMedia(
-        videoUrl = if (useAudioOnly) attempt.audioUrl!! else attempt.videoUrl,
-        audioUrl = if (useAudioOnly) null else attempt.audioUrl,
+        videoUrl = attempt.videoUrl,
+        audioUrl = attempt.audioUrl,
         headers = headers,
         startPositionMs = seekMs,
         playWhenReady = playWhenReady,
         isLive = false,
-        isHdr = isHdr,
+        isHdr = isHdr && !attempt.audioOnly,
+        audioOnly = attempt.audioOnly,
     )
 }
 
@@ -88,8 +98,8 @@ internal class PlaybackAttempts(
     private var attempts: List<PlaybackAttempt> = emptyList()
     private var headers: Map<String, String> = emptyMap()
     private var currentIsHdr: Boolean = false
+    private var currentAudioOnly: Boolean = false
     private var index = 0
-    private var audioOnly = false
     var currentMediaId: String = ""
         private set
 
@@ -105,13 +115,13 @@ internal class PlaybackAttempts(
     ) {
         this.headers = headers
         this.currentMediaId = mediaId
-        this.audioOnly = audioOnly
         this.currentIsHdr = source.isHdr
-        attempts = source.streamAttempts()
+        this.currentAudioOnly = audioOnly
+        attempts = source.streamAttempts(audioOnly = audioOnly)
         index = 0
         val first = attempts.firstOrNull() ?: return
         val from = if (seekMs > 0L) seekMs else PlaybackPositions.last(mediaId)
-        player.loadAttempt(headers, first, speed(), from, playWhenReady, audioOnly = audioOnly, isHdr = currentIsHdr)
+        player.loadAttempt(headers, first, speed(), from, playWhenReady, isHdr = currentIsHdr)
     }
 
     fun rememberPosition(positionMs: Long) {
@@ -126,9 +136,9 @@ internal class PlaybackAttempts(
     ) {
         this.headers = headers
         this.currentMediaId = mediaId
-        this.audioOnly = audioOnly
         this.currentIsHdr = source.isHdr
-        attempts = source.streamAttempts()
+        this.currentAudioOnly = audioOnly
+        attempts = source.streamAttempts(audioOnly = audioOnly)
         index = 0
     }
 
@@ -136,7 +146,7 @@ internal class PlaybackAttempts(
         val next = index + 1
         if (next >= attempts.size) return false
         index = next
-        player.loadAttempt(headers, attempts[next], speed(), player.currentPosition, player.playWhenReady, audioOnly = audioOnly, isHdr = currentIsHdr)
+        player.loadAttempt(headers, attempts[next], speed(), player.currentPosition, player.playWhenReady, isHdr = currentIsHdr)
         return true
     }
 }

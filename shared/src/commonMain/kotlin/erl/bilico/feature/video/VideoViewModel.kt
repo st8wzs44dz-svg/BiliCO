@@ -10,6 +10,7 @@ import erl.bilico.data.repository.CdnOption
 import erl.bilico.data.repository.DownloadRepository
 import erl.bilico.data.repository.HeartbeatReporter
 import erl.bilico.data.repository.InteractionRepository
+import erl.bilico.data.repository.SpaceLastPlayedStore
 import erl.bilico.data.repository.VideoRepository
 import erl.bilico.data.session.SessionRepository
 import erl.bilico.data.settings.SettingsRepository
@@ -59,6 +60,7 @@ class VideoViewModel(
     startPositionMs: Long = 0L,
     initialCid: Long = 0L,
     offline: Boolean = false,
+    private val spaceLastPlayed: SpaceLastPlayedStore? = null,
 ) : ViewModel() {
 
     // 一个播放页只留一份 ViewModel，连播换下一条时原地换参数，不再按 bvid 新建。
@@ -214,6 +216,14 @@ class VideoViewModel(
                 selectedCid = targetCid,
                 selectedPartIndex = index,
                 offlineMode = fromOffline,
+            )
+        }
+        if (detail.upMid > 0L && bvid.isNotBlank()) {
+            spaceLastPlayed?.record(
+                mid = detail.upMid,
+                bvid = bvid,
+                title = detail.title,
+                progressSec = (startPositionMs / 1000L).toInt().coerceAtLeast(0),
             )
         }
         if (!fromOffline) {
@@ -386,6 +396,13 @@ class VideoViewModel(
         val now = currentTimeMillis()
         if (now - lastHeartbeatAt < HEARTBEAT_INTERVAL_MS) return
         lastHeartbeatAt = now
+        if (detail.upMid > 0L && bvid.isNotBlank() && playedSec > 0L) {
+            spaceLastPlayed?.updateProgress(
+                mid = detail.upMid,
+                bvid = bvid,
+                progressSec = playedSec.toInt(),
+            )
+        }
         viewModelScope.launch {
             heartbeat.report(
                 bvid = bvid,
@@ -406,6 +423,13 @@ class VideoViewModel(
         // 连播时这条在上一条的收尾里才发出去，bvid 必须当场取，不能等协程跑起来再读。
         val targetBvid = bvid
         if (cid <= 0L || ts <= 0L || playedSec <= 0L) return
+        if (detail.upMid > 0L && targetBvid.isNotBlank()) {
+            spaceLastPlayed?.updateProgress(
+                mid = detail.upMid,
+                bvid = targetBvid,
+                progressSec = playedSec.toInt(),
+            )
+        }
         externalScope.launch {
             heartbeat.report(
                 bvid = targetBvid,

@@ -33,12 +33,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,6 +100,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
+private data class DisplayedReplyThread(
+    val root: Comment,
+    val targetReplyId: Long,
+    val targetReply: Comment?,
+)
+
 /** 评论详情底部展开覆盖层：带底部滑入/滑出动画，完整盖住下层简介、评论与发弹幕栏。 */
 @Composable
 internal fun ReplyDetailOverlay(
@@ -116,7 +124,7 @@ internal fun ReplyDetailOverlay(
     onOpenUser: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var displayedThread by remember { mutableStateOf<Pair<Comment, Long>?>(null) }
+    var displayedThread by remember { mutableStateOf<DisplayedReplyThread?>(null) }
     val activeRoot = controller.root
     var overlaySettled by remember { mutableStateOf(false) }
     var backDragging by remember { mutableStateOf(false) }
@@ -140,7 +148,7 @@ internal fun ReplyDetailOverlay(
     if (activeRoot != null) {
         val pool = latestItems.ifEmpty { controller.itemsSnapshot }
         val synced = pool.firstOrNull { it.id == activeRoot.id } ?: activeRoot
-        displayedThread = synced to controller.targetReplyId
+        displayedThread = DisplayedReplyThread(synced, controller.targetReplyId, controller.targetReply)
     }
 
     AnimatedVisibility(
@@ -156,7 +164,7 @@ internal fun ReplyDetailOverlay(
         ) + fadeOut(animationSpec = tween(durationMillis = 160)),
     ) {
         val thread = displayedThread ?: return@AnimatedVisibility
-        val root = thread.first
+        val root = thread.root
         CompositionLocalProvider(
             LocalTransitionFastGlass provides (platformReduceExitRouteBlur && (activeRoot == null || !overlaySettled)),
         ) {
@@ -166,7 +174,8 @@ internal fun ReplyDetailOverlay(
                 comment = root,
                 type = type,
                 upMid = upMid,
-                initialTargetReplyId = thread.second,
+                initialTargetReplyId = thread.targetReplyId,
+                initialTargetReply = thread.targetReply,
                 listState = listState,
                 topInset = topInset,
                 bottomInset = bottomInset,
@@ -196,6 +205,7 @@ internal fun ReplyDetailPage(
     type: Int = 1,
     upMid: Long = 0L,
     initialTargetReplyId: Long = 0L,
+    initialTargetReply: Comment? = null,
     listState: LazyListState = rememberLazyListState(),
     topInset: Dp = 0.dp,
     bottomInset: Dp = navBottomPadding(),
@@ -220,6 +230,8 @@ internal fun ReplyDetailPage(
         type = type,
         upMid = upMid,
         comment = comment,
+        initialTargetReplyId = initialTargetReplyId,
+        initialTargetReply = initialTargetReply,
         onSubReplyAdded = onSubReplyAdded,
         onSubReplyDeleted = onSubReplyDeleted,
         onRootDeleted = onRootDeleted,
@@ -261,13 +273,15 @@ internal fun ReplyDetailPage(
     var focusTick by remember(comment.id) { mutableIntStateOf(0) }
     var alignRequest by remember(comment.id) { mutableStateOf<Long?>(null) }
     var targetReplyHandled by remember(comment.id, initialTargetReplyId) { mutableStateOf(false) }
+    var highlightedReplyId by remember(comment.id, initialTargetReplyId) { mutableLongStateOf(0L) }
+    val highlightStrength = rememberCommentFocusHighlight(highlightedReplyId) { highlightedReplyId = 0L }
     var bottomStackPx by remember { mutableIntStateOf(0) }
-    val replyRows = remember(comment.id, threadedReplies, visibleReplies) {
-        if (threadedReplies) buildReplyRows(comment.id, visibleReplies)
-        else visibleReplies.map { ReplyRow(it) }
+    val displayedReplyRows = remember(comment.id, threadedReplies, replySortTransition.currentItems) {
+        if (threadedReplies) buildReplyRows(comment.id, replySortTransition.currentItems)
+        else replySortTransition.currentItems.map { ReplyRow(it) }
     }
-    val replyIndices = remember(replyRows) {
-        replyRows.mapIndexed { index, row -> row.comment.id to (SUB_REPLY_ITEM_OFFSET + index) }.toMap()
+    val replyIndices = remember(displayedReplyRows) {
+        displayedReplyRows.mapIndexed { index, row -> row.comment.id to (SUB_REPLY_ITEM_OFFSET + index) }.toMap()
     }
     val currentReplyIndices by rememberUpdatedState(replyIndices)
 
@@ -323,17 +337,21 @@ internal fun ReplyDetailPage(
         snapshotFlow { backFollow.value < 0.999f }.distinctUntilChanged().collect(onBackDraggingChange)
     }
 
-    LaunchedEffect(comment.id) {
+    LaunchedEffect(comment.id, initialTargetReplyId) {
         listState.scrollToItem(0)
         detailState.loadInitial()
         launch { loadEmotes(force = false) }
     }
 
-    val initialTargetIndex = replyIndices[initialTargetReplyId]
-    LaunchedEffect(initialTargetReplyId, initialTargetIndex) {
-        if (targetReplyHandled || initialTargetReplyId <= 0L || initialTargetIndex == null) return@LaunchedEffect
-        listState.animateScrollToItem(initialTargetIndex)
-        targetReplyHandled = true
+    LaunchedEffect(initialTargetReplyId, displayedReplyRows) {
+        if (targetReplyHandled || initialTargetReplyId <= 0L) return@LaunchedEffect
+        val idx = displayedReplyRows.indexOfFirst { it.comment.id == initialTargetReplyId }
+        if (idx >= 0) {
+            targetReplyHandled = true
+            highlightedReplyId = initialTargetReplyId
+            withFrameNanos { }
+            listState.animateScrollToItem(SUB_REPLY_ITEM_OFFSET + idx)
+        }
     }
 
     LaunchedEffect(alignRequest) {
@@ -452,10 +470,6 @@ internal fun ReplyDetailPage(
                 start = 12.dp, top = topInset + REPLY_TOP_BAR_HEIGHT + 12.dp,
                 end = 12.dp, bottom = listBottomPadding,
             )
-            val displayedReplyRows = remember(comment.id, threadedReplies, replySortTransition.currentItems) {
-                if (threadedReplies) buildReplyRows(comment.id, replySortTransition.currentItems)
-                else replySortTransition.currentItems.map { ReplyRow(it) }
-            }
             Box(
                 Modifier.fillMaxSize().layerBackdropIf(BlurEffectsEnabled, pageBackdrop).background(listBackground),
             ) {
@@ -520,6 +534,8 @@ internal fun ReplyDetailPage(
                             CompositionLocalProvider(LocalImageOriginRowKey provides reply.id) {
                                 ReplyRowSurface(
                                     flat = threadedReplies,
+                                    highlighted = reply.id == highlightedReplyId,
+                                    highlightStrength = highlightStrength,
                                     modifier = (if (threadedReplies) {
                                         Modifier.replyBranchLines(row, threadLineColor, avatarSize, replyIndent)
                                             .padding(start = replyIndent * row.depth, top = ReplyRowTopPadding)
@@ -644,14 +660,32 @@ internal fun ReplyDetailPage(
 private fun ReplyRowSurface(
     flat: Boolean,
     modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+    highlightStrength: Float = 0f,
+    flatBaseColor: Color = Color.Transparent,
     content: @Composable () -> Unit,
 ) {
     if (flat) {
-        Box(Modifier.fillMaxWidth().then(modifier)) { content() }
+        val tint = if (highlighted && highlightStrength > 0.005f) {
+            COUITheme.colorScheme.primary.copy(alpha = 0.14f * highlightStrength.coerceIn(0f, 1f))
+        } else {
+            flatBaseColor
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .then(modifier)
+                .clip(SquircleShape(10.dp))
+                .background(tint),
+        ) { content() }
     } else {
         Card(
             modifier = Modifier.fillMaxWidth().then(modifier),
             insideMargin = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+            colors = commentFocusCardColors(
+                highlighted = highlighted,
+                highlightStrength = highlightStrength,
+            ),
         ) { content() }
     }
 }

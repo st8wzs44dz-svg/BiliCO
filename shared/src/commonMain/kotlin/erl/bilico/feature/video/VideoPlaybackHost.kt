@@ -180,6 +180,7 @@ internal fun VideoPlaybackEffects(
     }
 
     var loadedCid by remember(bvid) { mutableStateOf<Long?>(null) }
+    var loadedAudioOnly by remember(bvid) { mutableStateOf(audioOnly) }
     var interruptedByNavPush by remember(bvid) { mutableStateOf(false) }
     LaunchedEffect(isTop, player) {
         if (!isTop) {
@@ -195,27 +196,25 @@ internal fun VideoPlaybackEffects(
         PlaybackBridge.resetPlayerIfSwitchingRoute(player, bvid)
         val source = state.source ?: return@LaunchedEffect
         val currentAttempts = attempts ?: return@LaunchedEffect
-        val effectiveAudioOnly = audioOnly && !source.audioUrl.isNullOrBlank()
-        val mediaId = playbackMediaId(bvid, state.selectedCid, source.videoUrl, effectiveAudioOnly)
+        val mediaId = playbackMediaId(bvid, state.selectedCid, source.videoUrl, audioOnly)
         if (player.playbackState != PlayerStates.STATE_IDLE &&
             PlaybackBridge.activeMediaId == mediaId
         ) {
             loadedCid = state.selectedCid
+            loadedAudioOnly = audioOnly
             PlaybackBridge.markRouteOwner(player, bvid)
-            currentAttempts.adopt(source, headers, mediaId, effectiveAudioOnly)
+            currentAttempts.adopt(source, headers, mediaId, audioOnly = audioOnly)
             if (interruptedByNavPush && !player.playWhenReady) {
                 player.play()
             }
             interruptedByNavPush = false
             return@LaunchedEffect
         }
-        val currentMediaPrefix = "$bvid/${state.selectedCid}/"
-        val switchingAudioMode = player.playbackState != PlayerStates.STATE_IDLE &&
-            PlaybackBridge.activeMediaId.startsWith(currentMediaPrefix)
-        if (state.resumePositionMs <= 0L && source.lastPlayTimeMs >= 3_000L && !switchingAudioMode) {
+        val switchingAudioOnly = loadedCid == state.selectedCid && loadedAudioOnly != audioOnly
+        if (!switchingAudioOnly && state.resumePositionMs <= 0L && source.lastPlayTimeMs >= 3_000L) {
             viewModel.applyServerResumeHint(source.lastPlayCid, source.lastPlayTimeMs)
         }
-        val resumeAt = if (switchingAudioMode) {
+        val resumeAt = if (switchingAudioOnly) {
             player.currentPosition.coerceAtLeast(0L)
         } else {
             viewModel.state.value.resumePositionMs
@@ -223,7 +222,7 @@ internal fun VideoPlaybackEffects(
         val isAutoAdvance = pendingAutoPlayBvid == bvid
         if (isAutoAdvance) pendingAutoPlayBvid = null
         val shouldPlay = when {
-            switchingAudioMode -> player.playWhenReady
+            switchingAudioOnly -> player.isPlaying || player.playWhenReady
             isAutoAdvance -> true
             interruptedByNavPush -> true
             loadedCid == null || player.playbackState == PlayerStates.STATE_IDLE ->
@@ -234,11 +233,12 @@ internal fun VideoPlaybackEffects(
         }
         interruptedByNavPush = false
         loadedCid = state.selectedCid
+        loadedAudioOnly = audioOnly
         onClearError()
         PlaybackBridge.markRouteOwner(player, bvid)
         PlaybackBridge.activeMediaId = mediaId
-        currentAttempts.start(source, headers, resumeAt, mediaId, playWhenReady = shouldPlay, audioOnly = effectiveAudioOnly)
-        if (!switchingAudioMode && resumeAt > 0L) viewModel.consumeResumePosition()
+        currentAttempts.start(source, headers, resumeAt, mediaId, playWhenReady = shouldPlay, audioOnly = audioOnly)
+        if (!switchingAudioOnly && resumeAt > 0L) viewModel.consumeResumePosition()
     }
 
     val playbackAccount by container.session.account.collectAsStateWithLifecycle()

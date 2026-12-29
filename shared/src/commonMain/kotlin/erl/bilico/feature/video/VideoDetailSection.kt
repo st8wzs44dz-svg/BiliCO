@@ -132,6 +132,7 @@ internal fun VideoDetailSection(
     commentTargetId: Long = 0L,
     commentMatchAuthor: String = "",
     commentMatchText: String = "",
+    commentMatchMid: Long = 0L,
     sponsorLabel: String? = null,
     promotedBadge: Boolean = false,
     layoutMode: VideoDetailLayoutMode = VideoDetailLayoutMode.PORTRAIT_TABS,
@@ -171,6 +172,7 @@ internal fun VideoDetailSection(
             upMid = upMid,
             targetMatchAuthor = commentMatchAuthor,
             targetMatchText = commentMatchText,
+            targetMatchMid = commentMatchMid,
         )
     } else {
         null
@@ -245,6 +247,7 @@ internal fun VideoDetailSection(
                             targetReplyId = commentTargetId,
                             targetMatchAuthor = commentMatchAuthor,
                             targetMatchText = commentMatchText,
+                            targetMatchMid = commentMatchMid,
                             replyThreadController = replyThread,
                             showFab = false,
                             composeTrigger = localCommentComposeTrigger + commentComposeTrigger,

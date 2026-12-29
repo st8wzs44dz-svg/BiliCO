@@ -146,6 +146,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
 
     private var isLiveMedia: Boolean = false
     private var hdrRendering: Boolean = false
+    private var isAudioOnlyMedia: Boolean = false
     private var superResolutionMode: Int = 0
 
     /** 视频特效管线（PlaybackVideoGraphWrapper）是否已经装进当前 ExoPlayer；装上后画面尺寸等回调走特效管线，所以只在真正开超分时才装。 */
@@ -292,6 +293,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         playWhenReady: Boolean,
         isLive: Boolean,
         isHdr: Boolean,
+        audioOnly: Boolean,
     ) {
         val httpFactory = OkHttpDataSource.Factory(sharedMediaOkHttpClient).apply {
             if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
@@ -327,23 +329,32 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         }
 
         isLiveMedia = isLive
-        hdrRendering = isHdr
+        isAudioOnlyMedia = audioOnly
+        hdrRendering = isHdr && !audioOnly
         awaitingFreshMedia = true
         clearFallbackFrame()
         if (exoPlayer.playbackState != Player.STATE_IDLE) {
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
         }
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
+            .build()
         if (isLive) {
             exoPlayer.setMediaSource(mediaSource)
             exoPlayer.seekToDefaultPosition()
         } else {
             exoPlayer.setMediaSource(mediaSource, startPositionMs.coerceAtLeast(0L))
         }
-        bindAttachedVideoView()
+        if (audioOnly) {
+            clearExoVideoView(attachedTextureView, attachedSurfaceView)
+        } else {
+            bindAttachedVideoView()
+        }
         awaitingFreshMedia = false
         exoPlayer.playWhenReady = playWhenReady
-        if (hdrRendering) {
+        if (hdrRendering || isAudioOnlyMedia) {
             clearSuperResolutionEffect()
         } else if (!isLive && superResolutionMode > 0) {
             installSuperResolutionEffect()
@@ -362,6 +373,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
     actual fun prepareForPoolReuse() {
         awaitingFreshMedia = false
         isLiveMedia = false
+        isAudioOnlyMedia = false
         hdrRendering = false
         mediaGeneration++
         activeMediaGeneration = -1L
@@ -374,6 +386,10 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         attachedBlackCoverView = null
         _videoSize = VideoDimensions()
         pixelWidthHeightRatio = 1f
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+            .build()
         exoPlayer.playWhenReady = false
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
@@ -421,9 +437,10 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
     }
 
     actual fun setVideoTrackDisabled(disabled: Boolean) {
+        val effectiveDisabled = disabled || isAudioOnlyMedia
         runCatching {
             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, disabled)
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, effectiveDisabled)
                 .build()
         }
     }
@@ -432,7 +449,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         val next = mode.coerceIn(0, 2)
         if (next == superResolutionMode) return
         superResolutionMode = next
-        if (isLiveMedia || hdrRendering) return
+        if (isLiveMedia || hdrRendering || isAudioOnlyMedia) return
         if (next > 0) {
             val needsRestart = !effectsPipelineInstalled && exoPlayer.mediaItemCount > 0
             installSuperResolutionEffect()
@@ -451,7 +468,7 @@ actual class BiliPlayer actual constructor(context: PlatformContext) {
         hdrRendering = enabled
         if (enabled) {
             clearSuperResolutionEffect()
-        } else if (!isLiveMedia && superResolutionMode > 0 && exoPlayer.mediaItemCount > 0) {
+        } else if (!isLiveMedia && !isAudioOnlyMedia && superResolutionMode > 0 && exoPlayer.mediaItemCount > 0) {
             installSuperResolutionEffect()
         }
     }
@@ -821,6 +838,8 @@ actual fun BiliPlayerSurface(
             factory = { ctx ->
                 val container = FrameLayout(ctx).apply {
                     setBackgroundColor(AndroidColor.TRANSPARENT)
+                    clipChildren = true
+                    clipToPadding = true
                 }
                 val aspectLayout = AspectRatioFrameLayout(ctx).apply {
                     layoutParams = FrameLayout.LayoutParams(

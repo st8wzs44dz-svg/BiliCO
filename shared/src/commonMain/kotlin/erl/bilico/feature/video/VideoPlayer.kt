@@ -165,10 +165,22 @@ internal fun VideoPlayer(
     val superResolution = container?.settings?.superResolution?.collectAsStateWithLifecycle()?.value
         ?: erl.bilico.data.settings.SuperResolutionSettings()
     val zoomState = rememberPlayerZoomState()
+    var resizeMode by remember(coverKey) { mutableStateOf(VideoResizeMode.FIT) }
     val haptic = rememberCouiHaptic()
     val screenLock = rememberPlayerScreenLockState(fullscreen = fullscreen, inPipMode = inPipMode)
     var controlsVisible by remember { mutableStateOf(!liveMode && !detailAutoPlay) }
     var activeMenu by remember { mutableStateOf(PlayerPopupMenu.NONE) }
+    val selectResizeMode: ((VideoResizeMode) -> Unit)? = if (audioOnly) {
+        null
+    } else {
+        { mode ->
+            if (resizeMode != mode) {
+                resizeMode = mode
+                zoomState.reset()
+            }
+            activeMenu = PlayerPopupMenu.NONE
+        }
+    }
     var lastBottomMenu by remember { mutableStateOf(PlayerPopupMenu.SPEED) }
     var statsVisible by remember { mutableStateOf(false) }
     var topBarSettingsVisible by remember { mutableStateOf(false) }
@@ -265,10 +277,11 @@ internal fun VideoPlayer(
             showToast(platformContext, if (next) "已开启详情页自动播放" else "已关闭详情页自动播放")
         }
     }
-    val showStageComposer = fullscreen && !portraitFullscreen && danmakuComposer != null
+    val effectivePortraitFullscreen = portraitFullscreen || LocalStagePortraitFullscreen.current
+    val showStageComposer = fullscreen && !effectivePortraitFullscreen && danmakuComposer != null
     val splitLandscape = LocalStageSplitLandscape.current
     val portraitTopPad = when {
-        portraitFullscreen -> with(LocalDensity.current) { rememberStableStatusBarHeightPx().toDp() }
+        effectivePortraitFullscreen -> with(LocalDensity.current) { rememberStableStatusBarHeightPx().toDp() }
         splitLandscape -> WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         else -> {
             val cameraCenterY = LocalVerticalRailCameraCenterY.current
@@ -284,7 +297,8 @@ internal fun VideoPlayer(
     }
 
     val preferSurfaceView = container?.settings?.preferSurfaceView?.collectAsStateWithLifecycle()?.value ?: false
-    val usesSurfaceView = hdrVideo || preferSurfaceView
+    val effectivePreferSurfaceView = preferSurfaceView && !audioOnly
+    val usesSurfaceView = hdrVideo || effectivePreferSurfaceView
     val captureMenuBackdrop = BlurEffectsEnabled && fullscreen && !usesSurfaceView
     val menuBackdropActive = captureMenuBackdrop && (
         activeMenu != PlayerPopupMenu.NONE ||
@@ -350,12 +364,18 @@ internal fun VideoPlayer(
                 ) {
                     BiliPlayerSurface(
                         player = player,
-                        resizeMode = VideoResizeMode.FIT,
-                        preferSurfaceView = preferSurfaceView,
+                        resizeMode = resizeMode,
+                        preferSurfaceView = effectivePreferSurfaceView,
                         hdrVideo = hdrVideo,
                         fullscreen = fullscreen,
                         modifier = Modifier
-                            .fitVideoSurfaceAspect(stageVideoAspect)
+                            .then(
+                                if (shouldUseFitVideoSurfaceAspect(resizeMode)) {
+                                    Modifier.fitVideoSurfaceAspect(stageVideoAspect)
+                                } else {
+                                    Modifier.fillMaxSize()
+                                },
+                            )
                             .graphicsLayer {
                                 scaleX = zoomState.scale
                                 scaleY = zoomState.scale
@@ -451,7 +471,7 @@ internal fun VideoPlayer(
             ) {
                 PlayerTopBar(
                     title = title, items = topBarItems, fullscreen = fullscreen,
-                    portraitFullscreen = portraitFullscreen, danmakuEnabled = danmakuEnabled,
+                    portraitFullscreen = effectivePortraitFullscreen, danmakuEnabled = danmakuEnabled,
                     audioOnly = audioOnly, horizontalBarPad = horizontalBarPad, portraitTopPad = portraitTopPad,
                     sleepTimerState = sleepTimerState, detailAutoPlay = detailAutoPlay,
                     actions = PlayerTopBarActions(
@@ -480,6 +500,7 @@ internal fun VideoPlayer(
                                 onOpenTopBarSettings = openTopBarSettings,
                                 sleepTimerSummary = sleepTimerState.summary, onOpenSleepTimer = openSleepTimer,
                                 detailAutoPlay = detailAutoPlay, onToggleDetailAutoPlay = toggleDetailAutoPlay,
+                                resizeMode = resizeMode, onSelectResizeMode = selectResizeMode,
                             )
                         },
                     ),
@@ -495,7 +516,7 @@ internal fun VideoPlayer(
                 coverUrl = coverUrl,
                 isPlaying = isPlaying,
                 coverKey = coverKey,
-                topCuePadding = if (fullscreen && !portraitFullscreen) 16.dp else portraitTopPad + 14.dp,
+                topCuePadding = if (fullscreen && !effectivePortraitFullscreen) 16.dp else portraitTopPad + 14.dp,
             )
 
             if (!inPipMode && !liveMode) {
@@ -615,7 +636,7 @@ internal fun VideoPlayer(
                 activeMenu = activeMenu, lastBottomMenu = lastBottomMenu,
                 onDismiss = { activeMenu = PlayerPopupMenu.NONE }, hdrVideo = usesSurfaceView,
                 menuBackdrop = menuBackdrop, horizontalBarPad = horizontalBarPad,
-                portraitFullscreen = portraitFullscreen, portraitTopPad = portraitTopPad,
+                portraitFullscreen = effectivePortraitFullscreen, portraitTopPad = portraitTopPad,
                 onHideControls = { controlsVisible = false }, playbackEndMode = playbackEndMode,
                 onSelectPlaybackEndMode = onSelectPlaybackEndMode,
                 onShare = onShare, onCast = onCast, onDownload = onDownload, onSelectLine = onSelectLine,
@@ -628,6 +649,8 @@ internal fun VideoPlayer(
                 onOpenSleepTimer = openSleepTimer,
                 detailAutoPlay = detailAutoPlay,
                 onToggleDetailAutoPlay = toggleDetailAutoPlay,
+                resizeMode = resizeMode,
+                onSelectResizeMode = selectResizeMode,
                 episodesMenuItems = episodesMenuItems, speedMenuItems = speedMenuItems,
                 qualityMenuItems = qualityMenuItems, subtitleMenuItems = subtitleMenuItems,
                 superResolutionMenuItems = superResolutionMenuItems,
@@ -646,7 +669,7 @@ internal fun VideoPlayer(
         CompositionLocalProvider(LocalBackdrop provides if (BlurEffectsEnabled && fullscreen && !usesSurfaceView) menuBackdrop else null) {
             PlayerStageDialogs(
                 player = player, source = source, fullscreen = fullscreen,
-                portraitFullscreen = portraitFullscreen,
+                portraitFullscreen = effectivePortraitFullscreen,
                 statsVisible = statsVisible, onDismissStats = { statsVisible = false },
                 sponsorAssistVisible = sponsorAssistVisible, sponsorSegments = sponsorSegments,
                 onJumpSponsorSegment = onJumpSponsorSegment, onSubmitSponsor = onSubmitSponsor,
