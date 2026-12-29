@@ -92,6 +92,7 @@ fun VideoScreen(
     commentTargetId: Long = 0L,
     commentMatchAuthor: String = "",
     commentMatchText: String = "",
+    commentMatchMid: Long = 0L,
     offline: Boolean = false,
     promoted: Boolean = false,
     cover: String = "",
@@ -157,7 +158,7 @@ fun VideoScreen(
         VideoViewModel(
             container.video, container.downloads, container.heartbeat,
             container.interactions, container.session, container.settings,
-            bvid, startPositionMs, initialCid, offline,
+            bvid, startPositionMs, initialCid, offline, container.spaceLastPlayed,
         )
     }
     val stateFlow = remember(viewModel, stageReady, isMinimized) {
@@ -279,7 +280,11 @@ fun VideoScreen(
         if (screenLocked && !locked && fullscreen && !inPipMode && deviceSide == 0) applyFullscreen(true)
         screenLocked = locked
     }
-    val hasCommentTarget = commentRootId > 0L || commentTargetId > 0L || commentMatchText.isNotBlank()
+    val hasCommentTarget = commentRootId > 0L ||
+        commentTargetId > 0L ||
+        commentMatchText.isNotBlank() ||
+        commentMatchAuthor.isNotBlank() ||
+        commentMatchMid > 0L
     val detailPager = rememberPagerState(
         initialPage = if (hasCommentTarget) 1 else 0,
         pageCount = { DETAIL_PAGES.size },
@@ -303,6 +308,7 @@ fun VideoScreen(
     var reportVideoVisible by remember { mutableStateOf(false) }
     var coinDialogVisible by remember { mutableStateOf(false) }
     var favoriteFolders by remember { mutableStateOf<List<FavoriteFolder>?>(null) }
+    var audioOnly by rememberSaveable { mutableStateOf(false) }
     var speed by rememberSaveable {
         mutableFloatStateOf(if (speedLocked) lockedSpeed else 1f)
     }
@@ -486,6 +492,7 @@ fun VideoScreen(
                 VideoAspectCache.record(bvid, it)
             },
             onPromptAutoNextRecommend = promptAutoNext, onCancelAutoNext = autoNextController::cancel,
+            audioOnly = audioOnly,
         )
     }
 
@@ -557,7 +564,7 @@ fun VideoScreen(
     }
 
     val barBackdrops = rememberVideoBarBackdrops(pageContainerColor())
-    val hdrSurface = state.source?.isHdr == true
+    val hdrSurface = state.source?.isHdr == true && !audioOnly
 
     val detailAid = state.detail?.aid ?: 0L
     val openSponsor = if (state.selectedCid > 0L) ({ sponsorSubmitVisible = true }) else null
@@ -799,6 +806,13 @@ fun VideoScreen(
                     autoNextController = autoNextController,
                     showAutoNextInPlayer = fullscreen || playbackEntry?.collapsedBarVisible != true,
                     coverUrl = resolvedCoverUrl,
+                    audioOnly = audioOnly,
+                    onToggleAudioOnly = {
+                        val next = !audioOnly
+                        audioOnly = next
+                        viewModel.showMessage(if (next) "已开启黑听（仅加载音频）" else "已退出黑听，恢复画面")
+                    },
+                    onExitAudioOnly = { audioOnly = false },
                 )
             }
             if (fullscreen && lineSwitchVisible && !inPipMode) {
@@ -972,6 +986,7 @@ fun VideoScreen(
                 backEnabled = !fullscreen,
                 commentRootId = commentRootId, commentTargetId = commentTargetId,
                 commentMatchAuthor = commentMatchAuthor, commentMatchText = commentMatchText,
+                commentMatchMid = commentMatchMid,
                 sponsorLabel = sponsorLabel,
                 promotedBadge = promotedBadge,
                 layoutMode = detailLayoutMode,

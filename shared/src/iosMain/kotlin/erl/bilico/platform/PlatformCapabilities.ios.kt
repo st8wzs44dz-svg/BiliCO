@@ -26,10 +26,21 @@ actual val platformUsesOffscreenExpandCompositing: Boolean = false
 
 actual val platformSupportsInPlaceFullscreenOption: Boolean = true
 
+actual val platformSupportsAndroidFullscreenOption: Boolean = false
+
 actual val platformSupportsOrientationAngleThreshold: Boolean = false
 
 actual fun syncPlatformIosFullscreenSmoothTransition(enabled: Boolean) {
     IosFullscreenTransitionBridge.useCustomTransition = enabled
+}
+
+actual fun syncPlatformIosFullscreenMode(modeId: Int) {
+    IosFullscreenTransitionBridge.transitionMode = modeId
+    IosFullscreenTransitionBridge.useCustomTransition = (modeId == 0 || modeId == 3)
+}
+
+actual fun notifyPlatformStageOrientationCommitted(isLandscape: Boolean) {
+    IosFullscreenTransitionBridge.notifyStageOrientationCommitted(isLandscape)
 }
 
 actual val platformUseRasterizedExitSnapshot: Boolean = false

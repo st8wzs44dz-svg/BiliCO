@@ -19,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -52,6 +53,8 @@ import erl.bilico.platform.LocalScreenConfig
 import erl.bilico.platform.PlatformOrientation
 import erl.bilico.platform.WideScreenMinWidthDp
 import erl.bilico.platform.currentWindowLandscapeOrientation
+import erl.bilico.platform.notifyPlatformStageOrientationCommitted
+import erl.bilico.platform.platformSupportsInPlaceFullscreenOption
 import io.github.suqi8.coui.kmp.basic.ListDetailViewDefaults
 import io.github.suqi8.coui.kmp.squircle.SquircleDefaults
 import io.github.suqi8.coui.kmp.squircle.addSquircleRect
@@ -122,18 +125,25 @@ internal fun VideoFullscreenStage(
             )
         }
     }
-    // 原地旋转时窗口一直是竖屏，竖屏视频靠这里判断成竖屏舞台，否则会被当成横屏内容横过来。
-    val portraitStage = isPortraitVideoStage(
-        videoAspect,
-        (fullscreen && (windowLandscape || rotatesInPlace)) || (!fullscreen && windowLandscape),
-    )
+    val settings = LocalAppContainer.current?.settings
+    val portraitFullscreenOnly = settings?.portraitFullscreen?.collectAsStateWithLifecycle()?.value ?: false
+    var portraitFallbackFullscreen by remember { mutableStateOf(false) }
+    LaunchedEffect(windowLandscape) {
+        if (windowLandscape) portraitFallbackFullscreen = false
+    }
+    // 原地旋转时窗口一直是竖屏，竖屏视频、开启「竖屏全屏」或平板系统拦截横屏兜底时统一走竖屏舞台。
+    val portraitStage = resolvePortraitStage(
+        videoAspect = videoAspect,
+        inLandscapeFullscreen = (fullscreen && (windowLandscape || !nativeRotation)) || (!fullscreen && windowLandscape),
+        portraitFullscreenOnly = portraitFullscreenOnly,
+        windowLandscape = windowLandscape,
+    ) || (portraitFallbackFullscreen && !windowLandscape)
     // 原地旋转的平台上视频层不是 Compose 绘制的（iOS UIKitView），不能当成 SurfaceView 冻结画面。
-    val stageSurfaceViewPlayer = surfaceViewPlayer && !rotatesInPlace
+    val stageSurfaceViewPlayer = surfaceViewPlayer && !rotatesInPlace && !platformSupportsInPlaceFullscreenOption
     val currentPortraitStage by rememberUpdatedState(portraitStage)
     val currentAspect by rememberUpdatedState(aspect)
     val currentSurfaceViewPlayer by rememberUpdatedState(stageSurfaceViewPlayer)
 
-    val settings = LocalAppContainer.current?.settings
     val portraitVideoAutoExpand = settings?.portraitVideoAutoExpand?.collectAsStateWithLifecycle()?.value ?: false
     val currentPortraitVideoAutoExpand by rememberUpdatedState(portraitVideoAutoExpand)
 
@@ -183,10 +193,14 @@ internal fun VideoFullscreenStage(
     val rawAllowLandscape = settings?.allowLandscape?.collectAsStateWithLifecycle()?.value ?: false
     val foldableMode = settings?.foldableMode?.collectAsStateWithLifecycle()?.value ?: false
     val isWideScreen = screenConfig.maxScreenWidthDp >= WideScreenMinWidthDp
-    val allowLandscape = rawAllowLandscape && (!foldableMode || isWideScreen)
+    val allowLandscape = resolveEffectiveAllowLandscape(
+        rawAllowLandscape = rawAllowLandscape,
+        foldableMode = foldableMode,
+        isWideScreen = isWideScreen,
+    )
     val orientationSensorActive = (settings?.autoRotateMode?.collectAsStateWithLifecycle()?.value ?: 0) > 0
     StageWindowAttributesEffect(context, allowLandscape)
-    StagePlatformWindowAttributesEffect()
+    StagePlatformWindowAttributesEffect(seamlessRotation = !nativeRotation && !rotatesInPlace)
 
     var holdSplitForPortrait by remember { mutableStateOf(fullscreen) }
     val currentHoldSplitForPortrait by rememberUpdatedState(holdSplitForPortrait)
@@ -247,6 +261,7 @@ internal fun VideoFullscreenStage(
         sideDegrees = { sideToDegrees(preferredSide) },
         surfaceViewPlayer = { currentSurfaceViewPlayer },
         onHoldSplitForPortraitChange = { holdSplitForPortrait = it },
+        onPortraitFallbackChange = { portraitFallbackFullscreen = it },
         onSystemBarsVisible = { stageBarsVisible = it },
         onSyncStatusBar = { nav?.requestStatusBarSync() },
     )
@@ -343,7 +358,28 @@ internal fun VideoFullscreenStage(
     var splitDetailLeftPx by remember { mutableIntStateOf(0) }
     var splitPlayerHeightPx by remember { mutableIntStateOf(0) }
     val stageBox = remember { IntArray(2) }
+    val liveStageLandscape = remember { BooleanArray(1) }
+    var liveStageLandscapeState by remember { mutableStateOf(windowLandscape) }
     val currentLandscapeForLayer by rememberUpdatedState(windowLandscape)
+    val isStageLandscapeNow: () -> Boolean = remember {
+        if (platformSupportsInPlaceFullscreenOption) {
+            {
+                liveStageLandscapeState
+                liveStageLandscape[0]
+            }
+        } else {
+            {
+                liveStageLandscapeState
+                currentLandscapeForLayer || liveStageLandscape[0]
+            }
+        }
+    }
+    LaunchedEffect(liveStageLandscapeState) {
+        if (platformSupportsInPlaceFullscreenOption) {
+            repeat(2) { withFrameNanos { } }
+            notifyPlatformStageOrientationCommitted(liveStageLandscapeState)
+        }
+    }
     val currentCanExpand by rememberUpdatedState(canExpand)
 
     val collapseScroll = remember(minSlotPx) {
@@ -380,7 +416,7 @@ internal fun VideoFullscreenStage(
                 size.height.roundToInt() == stageH
             when {
                 currentSurfaceViewPlayer && !frameHolder.frozen -> null
-                !measured || currentLandscapeForLayer || (currentNativeRotation && !currentPortraitStage) -> null
+                !measured || isStageLandscapeNow() || (currentNativeRotation && !currentPortraitStage) -> null
                 currentPortraitStage -> {
                     val portW = stageW.toFloat()
                     val slotW = fitContentWidth(currentAspect, portW, slotMetrics[1])
@@ -417,7 +453,8 @@ internal fun VideoFullscreenStage(
     val stageRotateZ: () -> Float = remember {
         {
             when {
-                currentLandscapeForLayer || currentPortraitStage -> 0f
+                isStageLandscapeNow() || currentPortraitStage -> 0f
+                currentNativeRotation && !currentPortraitStage -> 0f
                 currentSurfaceViewPlayer && !frameHolder.frozen -> 0f
                 else -> progress.value * angle.value + effectiveReorient()
             }
@@ -443,7 +480,7 @@ internal fun VideoFullscreenStage(
             activeProvider = {
                 !currentNativeRotation &&
                     !currentPortraitStage &&
-                    !currentLandscapeForLayer &&
+                    !isStageLandscapeNow() &&
                     (!currentSurfaceViewPlayer || frameHolder.frozen) &&
                     (currentFullscreen || progress.value > 0.0005f)
             },
@@ -662,21 +699,27 @@ internal fun VideoFullscreenStage(
                     }
                     .graphicsLayer {
                         val s = stageScale(size)
+                        val stageLandscape = isStageLandscapeNow()
+                        val portraitStageFullscreen = inStage && currentPortraitStage
                         if (s == null) {
                             transformOrigin = TransformOrigin.Center
                             translationX = 0f
-                            translationY = if (windowLandscape) 0f else stageTopInsetPx
+                            translationY = if (stageLandscape || portraitStageFullscreen) 0f else stageTopInsetPx
                             scaleX = 1f
                             scaleY = 1f
-                            rotationZ = if (windowLandscape &&
+                            rotationZ = if (stageLandscape &&
                                 (!currentSurfaceViewPlayer || frameHolder.frozen)
                             ) {
                                 effectiveReorient()
                             } else {
                                 0f
                             }
-                            alpha = if (!windowLandscape && portraitResizable) (1f - collapseAlpha()).coerceIn(0f, 1f) else 1f
-                            clip = !windowLandscape || splitLandscape
+                            alpha = if (!stageLandscape && !portraitStageFullscreen && portraitResizable) {
+                                (1f - collapseAlpha()).coerceIn(0f, 1f)
+                            } else {
+                                1f
+                            }
+                            clip = (!stageLandscape && !portraitStageFullscreen) || splitLandscape
                         } else if (currentPortraitStage) {
                             val portH = stageBox[1].toFloat()
                             val slotH = slotMetrics[1]
@@ -707,7 +750,7 @@ internal fun VideoFullscreenStage(
                     }
                     .drawWithContent {
                         val s = stageScale(size)
-                        if (s != null && !currentPortraitStage && !currentLandscapeForLayer) {
+                        if (s != null && !currentPortraitStage && !isStageLandscapeNow()) {
                             val portW = size.height
                             val portH = size.width
                             val videoH = slotMetrics[1].takeIf { it > 0f }
@@ -749,6 +792,7 @@ internal fun VideoFullscreenStage(
                         LocalStageDanmakuCompensation provides danmakuCompensation,
                         LocalStageSubtitleCompensation provides subtitleCompensation,
                         LocalStageOpaquePlayer provides (!portraitStage || windowLandscape),
+                        LocalStagePortraitFullscreen provides (fullscreen && !windowLandscape && portraitStage),
                         LocalStageVideoAspect provides aspect,
                         LocalStageFrozenVideo provides frameHolder.frozen,
                         LocalStageFrameSource provides frameHolder.source,
@@ -807,7 +851,7 @@ internal fun VideoFullscreenStage(
                     } else {
                         drawRect(pageSurface)
                     }
-                } else if (windowLandscape || progress.value >= 0.9995f) {
+                } else if (isStageLandscapeNow() || progress.value >= 0.9995f) {
                     drawRect(Color.Black)
                 } else {
                     val currentVideoH = if (portraitResizable && slotHeight.floatValue > 0f) {
@@ -837,7 +881,17 @@ internal fun VideoFullscreenStage(
     ) { measurables, constraints ->
         val winW = constraints.maxWidth.coerceAtLeast(1)
         val winH = constraints.maxHeight.coerceAtLeast(1)
-        if (!windowLandscape) {
+        // C1, C4, C5: 窗口尺寸先于 LocalScreenConfig 切到横屏的那 1 帧同步视作横屏，避免把竖屏旋转变换多画 90° 到横屏窗口上。
+        val stageLandscape = if (platformSupportsInPlaceFullscreenOption && winW != winH) {
+            winW > winH
+        } else {
+            windowLandscape || winW > winH
+        }
+        liveStageLandscape[0] = stageLandscape
+        if (liveStageLandscapeState != stageLandscape) {
+            liveStageLandscapeState = stageLandscape
+        }
+        if (!stageLandscape) {
             portraitWidth = winW
             portraitHeight = winH
         }
@@ -935,10 +989,10 @@ internal fun VideoFullscreenStage(
         val backdrop = measurables[2].measure(Constraints.fixed(winW, winH))
         val playerConstraints = when {
             isSplit -> Constraints(minWidth = 0, maxWidth = winW, minHeight = 0, maxHeight = winH)
-            windowLandscape -> Constraints.fixed(winW, winH)
+            stageLandscape -> Constraints.fixed(winW, winH)
             stageSurfaceViewPlayer && !frameHolder.frozen && !(inStage && portraitStage) ->
                 Constraints.fixed(portW, videoH.roundToInt().coerceAtLeast(1))
-            stageSurfaceViewPlayer && frameHolder.frozen && !windowLandscape && !portraitStage -> {
+            stageSurfaceViewPlayer && frameHolder.frozen && !stageLandscape && !portraitStage -> {
                 stageBox[0] = portH
                 stageBox[1] = portW
                 Constraints.fixed(portH, portW)
@@ -963,7 +1017,7 @@ internal fun VideoFullscreenStage(
                 detail.place(splitDetailLeftPx, 0)
                 if (splitBelow.width > 0 && splitBelow.height > 0) splitBelow.place(0, splitPlayerH)
             } else {
-                detail.place(0, if (windowLandscape) 0 else detailTop)
+                detail.place(0, if (stageLandscape) 0 else detailTop)
             }
             backdrop.place(0, 0)
             player.place(0, 0)

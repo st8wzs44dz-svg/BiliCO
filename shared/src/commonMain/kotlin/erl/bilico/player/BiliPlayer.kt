@@ -32,10 +32,10 @@ data class VideoDimensions(
     val height: Int = 0,
 )
 
-enum class VideoResizeMode {
-    FIT,
-    ZOOM,
-    FILL,
+enum class VideoResizeMode(val label: String) {
+    FIT("自动"),
+    ZOOM("裁剪"),
+    FILL("拉伸"),
 }
 
 interface BiliPlayerListener {
@@ -69,6 +69,7 @@ expect class BiliPlayer(context: PlatformContext) {
         playWhenReady: Boolean = true,
         isLive: Boolean = false,
         isHdr: Boolean = false,
+        audioOnly: Boolean = false,
     )
 
     fun prepareForMediaSwitch()
