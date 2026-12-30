@@ -40,6 +40,7 @@ import erl.bilico.data.settings.SettingsKeys.KEY_LINE_SWITCH_HINT
 import erl.bilico.data.settings.SettingsKeys.KEY_DANMAKU_AREA
 import erl.bilico.data.settings.SettingsKeys.KEY_DANMAKU_ENABLED
 import erl.bilico.data.settings.SettingsKeys.KEY_DANMAKU_FONT
+import erl.bilico.data.settings.SettingsKeys.KEY_DANMAKU_FONT_FS
 import erl.bilico.data.settings.SettingsKeys.KEY_DANMAKU_OPACITY
 import erl.bilico.data.settings.SettingsKeys.KEY_DARK_MODE
 import erl.bilico.data.settings.SettingsKeys.KEY_DETAIL_AUTO_PLAY
@@ -72,6 +73,8 @@ import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_HAPTIC
 import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_VOL_BRIGHT
 import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_BRIGHTNESS_PERCENT
 import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_SEEK_MODE
+import erl.bilico.data.settings.SettingsKeys.KEY_DOUBLE_TAP_SEEK
+import erl.bilico.data.settings.SettingsKeys.KEY_DOUBLE_TAP_SEEK_SECONDS
 import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_SEEK_PERCENT
 import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_SEEK_SECONDS
 import erl.bilico.data.settings.SettingsKeys.KEY_GESTURE_STEP_CUSTOM
@@ -346,8 +349,11 @@ class SettingsRepository(
     private val _danmakuOpacity = MutableStateFlow(100)
     val danmakuOpacity: StateFlow<Int> = _danmakuOpacity.asStateFlow()
 
-    private val _danmakuFontScale = MutableStateFlow(100)
+    private val _danmakuFontScale = MutableStateFlow(DanmakuSettings.DEFAULT_FONT_SCALE)
     val danmakuFontScale: StateFlow<Int> = _danmakuFontScale.asStateFlow()
+
+    private val _danmakuFontScaleFullscreen = MutableStateFlow(DanmakuSettings.DEFAULT_FONT_SCALE)
+    val danmakuFontScaleFullscreen: StateFlow<Int> = _danmakuFontScaleFullscreen.asStateFlow()
 
     private val _danmakuArea = MutableStateFlow(1)
     val danmakuArea: StateFlow<Int> = _danmakuArea.asStateFlow()
@@ -500,6 +506,14 @@ class SettingsRepository(
     private val _gestureStep = MutableStateFlow(GestureStepSettings.Defaults)
     val gestureStep: StateFlow<GestureStepSettings> = _gestureStep.asStateFlow()
 
+    /** 是否开启左侧双击快退、右侧双击快进；默认关闭以保留全画面双击播放/暂停。 */
+    private val _doubleTapSeek = MutableStateFlow(DoubleTapSeekSettings.DEFAULT_ENABLED)
+    val doubleTapSeek: StateFlow<Boolean> = _doubleTapSeek.asStateFlow()
+
+    /** 双击快进/快退的单次跳转秒数。 */
+    private val _doubleTapSeekSeconds = MutableStateFlow(DoubleTapSeekSettings.DEFAULT_SECONDS)
+    val doubleTapSeekSeconds: StateFlow<Int> = _doubleTapSeekSeconds.asStateFlow()
+
     private val _fullscreenGestureHint = MutableStateFlow(true)
     val fullscreenGestureHint: StateFlow<Boolean> = _fullscreenGestureHint.asStateFlow()
 
@@ -634,6 +648,10 @@ class SettingsRepository(
             .orEmpty()
         _searchHotGrid.value = prefs[KEY_SEARCH_HOT_GRID] ?: true
         _searchResultGrid.value = prefs[KEY_SEARCH_RESULT_GRID] ?: false
+        val (baseFontScale, fullscreenFontScale) = resolveDanmakuFontScales(
+            storedFontScale = prefs[KEY_DANMAKU_FONT],
+            storedFontScaleFullscreen = prefs[KEY_DANMAKU_FONT_FS],
+        )
         val dm = DanmakuSettings(
             enabled = prefs[KEY_DANMAKU_ENABLED] ?: true,
             allowScroll = prefs[KEY_DM_ALLOW_SCROLL] ?: true,
@@ -645,7 +663,8 @@ class SettingsRepository(
             massiveMode = prefs[KEY_DM_MASSIVE] ?: false,
             area = (prefs[KEY_DANMAKU_AREA] ?: 1).coerceIn(0, 3),
             opacity = (prefs[KEY_DANMAKU_OPACITY] ?: 100).coerceIn(10, 100),
-            fontScale = (prefs[KEY_DANMAKU_FONT] ?: 100).coerceIn(50, 200),
+            fontScale = baseFontScale,
+            fontScaleFullscreen = fullscreenFontScale,
             speed = (prefs[KEY_DM_SPEED] ?: 100).coerceIn(50, 200),
             strokeWidth = (prefs[KEY_DM_STROKE] ?: 16).coerceIn(0, 30),
             fontWeight = (prefs[KEY_DM_WEIGHT] ?: 6).coerceIn(1, 9),
@@ -709,6 +728,10 @@ class SettingsRepository(
             brightnessPercent = (prefs[KEY_GESTURE_BRIGHTNESS_PERCENT] ?: GestureStepSettings.DEFAULT_BRIGHTNESS_PERCENT)
                 .coerceIn(GestureStepSettings.MIN_PERCENT, GestureStepSettings.MAX_PERCENT),
         )
+        _doubleTapSeek.value = prefs[KEY_DOUBLE_TAP_SEEK] ?: DoubleTapSeekSettings.DEFAULT_ENABLED
+        _doubleTapSeekSeconds.value = DoubleTapSeekSettings.normalizeSeconds(
+            prefs[KEY_DOUBLE_TAP_SEEK_SECONDS] ?: DoubleTapSeekSettings.DEFAULT_SECONDS,
+        )
         _fullscreenGestureHint.value = prefs[KEY_FS_GESTURE_HINT] ?: true
         _playerConicLight.value = prefs[KEY_PLAYER_CONIC_LIGHT] ?: true
         _playerLoadingStyle.value = PlayerLoadingStyle.fromId(
@@ -771,6 +794,7 @@ class SettingsRepository(
         _danmakuEnabled.value = dm.enabled
         _danmakuOpacity.value = dm.opacity
         _danmakuFontScale.value = dm.fontScale
+        _danmakuFontScaleFullscreen.value = dm.fontScaleFullscreen
         _danmakuArea.value = dm.area
     }
 
@@ -898,6 +922,17 @@ class SettingsRepository(
         val value = percent.coerceIn(GestureStepSettings.MIN_PERCENT, GestureStepSettings.MAX_PERCENT)
         _gestureStep.value = _gestureStep.value.copy(brightnessPercent = value)
         scope.launch { context.biliDataStore.edit { it[KEY_GESTURE_BRIGHTNESS_PERCENT] = value } }
+    }
+
+    fun setDoubleTapSeek(enabled: Boolean) {
+        _doubleTapSeek.value = enabled
+        scope.launch { context.biliDataStore.edit { it[KEY_DOUBLE_TAP_SEEK] = enabled } }
+    }
+
+    fun setDoubleTapSeekSeconds(seconds: Int) {
+        val resolved = DoubleTapSeekSettings.normalizeSeconds(seconds)
+        _doubleTapSeekSeconds.value = resolved
+        scope.launch { context.biliDataStore.edit { it[KEY_DOUBLE_TAP_SEEK_SECONDS] = resolved } }
     }
 
     fun setFullscreenGestureHint(enabled: Boolean) {
@@ -1217,9 +1252,28 @@ class SettingsRepository(
     }
 
     fun setDanmakuFontScale(value: Int) {
-        val v = value.coerceIn(50, 200)
+        val v = value.coerceIn(DanmakuSettings.MIN_FONT_SCALE, DanmakuSettings.MAX_FONT_SCALE)
+        val currentFs = _danmakuSettings.value.fontScaleFullscreen
+        val isLoaded = _loaded.value
         syncDanmakuState(_danmakuSettings.value.copy(fontScale = v))
-        scope.launch { context.biliDataStore.edit { it[KEY_DANMAKU_FONT] = v } }
+        scope.launch {
+            context.biliDataStore.edit {
+                if (it[KEY_DANMAKU_FONT_FS] == null) {
+                    val inheritedFs = if (isLoaded) currentFs else (it[KEY_DANMAKU_FONT] ?: currentFs)
+                    it[KEY_DANMAKU_FONT_FS] = inheritedFs.coerceIn(
+                        DanmakuSettings.MIN_FONT_SCALE,
+                        DanmakuSettings.MAX_FONT_SCALE,
+                    )
+                }
+                it[KEY_DANMAKU_FONT] = v
+            }
+        }
+    }
+
+    fun setDanmakuFontScaleFullscreen(value: Int) {
+        val v = value.coerceIn(DanmakuSettings.MIN_FONT_SCALE, DanmakuSettings.MAX_FONT_SCALE)
+        syncDanmakuState(_danmakuSettings.value.copy(fontScaleFullscreen = v))
+        scope.launch { context.biliDataStore.edit { it[KEY_DANMAKU_FONT_FS] = v } }
     }
 
     fun setDanmakuArea(value: Int) {
@@ -1267,6 +1321,7 @@ class SettingsRepository(
                 it[KEY_DANMAKU_AREA] = defaults.area
                 it[KEY_DANMAKU_OPACITY] = defaults.opacity
                 it[KEY_DANMAKU_FONT] = defaults.fontScale
+                it[KEY_DANMAKU_FONT_FS] = defaults.fontScaleFullscreen
                 it[KEY_DM_SPEED] = defaults.speed
                 it[KEY_DM_STROKE] = defaults.strokeWidth
                 it[KEY_DM_WEIGHT] = defaults.fontWeight
